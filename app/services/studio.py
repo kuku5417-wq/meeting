@@ -41,23 +41,53 @@ class StudioError(w.WriteError):
 
 # ── 회의 ────────────────────────────────────────────────
 def ensure_week_meetings(s: Session, week_id: str) -> None:
-    """정기 회의 — 부서 자료(부서마다) · 공유회 · 팀장 정보회의. 이미 있으면 두고, 제목이 비면 채운다."""
+    """정기 회의 — 부서 자료(부서마다) · 공유회 · 팀장 정보회의. 이미 있으면 두고, 제목이 비면 채운다.
+
+    **결정 ⑩-b ㉯ (M17 S6)** — 화면을 **열 때** 불리므로 소유자별 파일에서는 **내가 만들 수 있는 줄만**
+    만든다(막으면 화면이 죽는다. 조용히 건너뛰고, 명시적으로 만들려는 길은 `require_meeting_owner`
+    가 한국어로 안내한다):
+
+    - 부서 자료 줄 → **그 부서 파일**. 그래서 부서가 화면을 열어 생긴 줄이 **자기 파일에 담겨 올라간다**
+      (S4 까지는 로컬 `shared.db` 에만 남아 아무 데도 가지 않았다).
+    - 공유회·팀장 회의 줄 → **기획(공용) PC 만** 만든다. 부서 PC 는 공용 PC 가 올린 줄을 받아 읽는다(S5).
+    """
+    from modules import store
     w.ensure_week(s, weeks.from_id(week_id))
-    have = list(s.scalars(select(m.Meeting).where(m.Meeting.week_id == week_id)))
+    def read_meetings() -> list[m.Meeting]:
+        return list(s.scalars(select(m.Meeting).where(m.Meeting.week_id == week_id)))
+    have = read_meetings()
     def has(kind: str, dept: str | None = None) -> m.Meeting | None:
         return next((x for x in have if x.kind == kind and (dept is None or x.owner_dept_id == dept)), None)
-    for d in s.scalars(select(m.Department).order_by(m.Department.order_no)):
-        if has("dept", d.id) is None:
+    depts = list(s.scalars(select(m.Department).order_by(m.Department.order_no)))
+    if store.is_split() and any(has("dept", d.id) is None and store.may_write(store.meeting_owner(d.id))
+                                for d in depts):
+        # 만들기 **직전에 한 번** 남의 판을 받아온다 — 같은 부서의 다른 PC 가 몇 초 전에 그 줄을 만들어
+        # 올렸는데 아직 받지 않았으면 **같은 주·같은 부서 회의 줄이 둘** 생긴다(2026-11-30 리뷰 지적).
+        # 비용은 주마다 한 번(그 줄이 생긴 뒤에는 이 길로 오지 않는다)이고, 바뀐 파일만 받는다.
+        # 못 받아도(게시 폴더가 안 보인다 = NAS 끊김) **그냥 만든다** — 「끊겨도 자기 일은 계속」이 결정 ⑩ 의
+        # 핵심이고(S3), 그래서 생길 수 있는 중복 줄은 되돌릴 수 있다(자료는 양쪽 파일에 다 남는다).
+        store.fetch_now()
+        # 새 합본은 **다음 대출 때** 붙으므로(S5 — Windows 는 붙어 있는 파일을 덮지 못한다) 연결을 놓아야
+        # 방금 받은 줄이 보인다. `commit` 이 연결을 풀고, 다음 읽기가 새 세대를 붙인 연결을 받는다.
+        # `expire_all()` 만으로는 **옛 세대를 붙인 그 연결**로 다시 읽어 효과가 없다(2026-11-30 2차 리뷰).
+        # 여기까지 보낸 것은 주차 줄(`ensure_week`)뿐이고, 부르는 쪽도 바로 `commit` 한다.
+        s.commit()
+        have = read_meetings()
+    for d in depts:
+        if has("dept", d.id) is None and store.may_write(store.meeting_owner(d.id)):
             s.add(m.Meeting(week_id=week_id, kind="dept", owner_dept_id=d.id, title=f"{week_id[-3:]} {d.name} 회의자료"))
+    team = store.may_write(store.SHARED)              # 공유회·팀장 회의 줄은 기획만 만든다(㉯)
     sh = has("share")
     if sh is None:
-        s.add(m.Meeting(week_id=week_id, kind="share", title=f"{week_id[-3:]} 부서 현안 공유회"))
-    elif not sh.title:
+        if team:
+            s.add(m.Meeting(week_id=week_id, kind="share", title=f"{week_id[-3:]} 부서 현안 공유회"))
+    elif not sh.title and may_edit_row(s, sh):       # 제목 채우기도 그 줄을 가진 PC 에서만(0행 방지)
         sh.title = f"{week_id[-3:]} 부서 현안 공유회"
-    if has("exec") is None:
+    if has("exec") is None and team:
         s.add(m.Meeting(week_id=week_id, kind="exec", title=f"{week_id[-3:]} 팀장 정보회의"))
-    for d in s.scalars(select(m.Department)):          # 열린 이슈를 이번 주로 이어 둔다(신규 → 진행, 메모 업데이트 맞추기) — M13: 옛 작성 화면이 하던 일
-        co.carry_over(s, week_id, d.id)
+    for d in depts:          # 열린 이슈를 이번 주로 이어 둔다(신규 → 진행, 메모 업데이트 맞추기) — M13: 옛 작성 화면이 하던 일
+        if store.may_write(d.id):                     # 이어받기는 **내 부서 것만** — 남의 블록은 그 PC 가 이어받는다
+            co.carry_over(s, week_id, d.id)
     s.flush()
 
 
@@ -86,6 +116,7 @@ def create_adhoc(s: Session, week_id: str, kind: str, hull_id: str = "", held_on
         raise StudioError("수시 회의는 호선별 회의 또는 문제점·장비 리뷰만 만들 수 있습니다.")
     if kind == "hull" and not hull_id:
         raise StudioError("호선별 회의는 호선을 골라주세요.")
+    require_meeting_owner(kind, None)   # S6 — 팀 회의 줄(부서 없음)은 기획만 만든다(결정 ⑩-b ㉯)
     w.ensure_week(s, weeks.from_id(week_id))
     title = f"{hull_id} 호선별 회의" if kind == "hull" else f"{week_id[-3:]} 문제점·장비 리뷰"
     mt = m.Meeting(week_id=week_id, kind=kind, title=title, hull_id=hull_id or None, held_on=held_on)
@@ -116,9 +147,34 @@ def item_owner(mt: m.Meeting) -> str:
 
 
 def may_edit(mt: m.Meeting) -> bool:
-    """이 PC 가 이 회의의 자료를 고칠 수 있는가 — 단독 모드면 늘 그렇다."""
+    """이 PC 가 이 회의의 **자료(장)** 를 고칠 수 있는가 — 단독 모드면 늘 그렇다.
+
+    장(`report_item`)은 **내 파일**에 쌓이므로 부서 권한만 있으면 된다 — 같은 부서의 두 PC 가
+    각자 장을 넣어도 서로 덮지 않고 읽을 때 한 자료로 합쳐 보인다(결정 ⑩-b ㉮).
+    """
     from modules import store
     return store.may_write(item_owner(mt))
+
+
+def may_edit_row(s: Session, mt: m.Meeting) -> bool:
+    """이 PC 가 **회의 줄 자체**(상태·판 번호·제목·부서 순서)를 고칠 수 있는가 (S6).
+
+    회의 줄은 **한 파일**에만 있다. 같은 부서라도 그 줄을 만든 PC 가 아니면 UPDATE 가 0행이 되어
+    조용히 사라지므로, 줄을 고치는 자리는 이것으로 본다(장 편집은 `may_edit`).
+    """
+    from modules import store
+    return may_edit(mt) and store.row_is_mine(s, "meeting", "id", mt.id)
+
+
+def require_meeting_owner(mt_kind: str, owner_dept_id: str | None, what: str = "") -> None:
+    """그 갈래의 회의 **줄을 만들** 수 있나 — 아니면 한국어로 안내한다 (S6, 결정 ⑩-b ㉯).
+
+    공유회·팀장 정보회의·호선별·리뷰 줄은 `owner_dept_id` 가 비어 **공용 소유**다 → 기획만 만든다.
+    """
+    from modules import store
+    own = store.meeting_owner(owner_dept_id)
+    if not store.may_write(own):
+        raise StudioError(store.readonly_reason(own, what or f"{KINDS.get(mt_kind, mt_kind)} 회의 줄"))
 
 
 def _require_editable(mt: m.Meeting) -> None:
@@ -132,9 +188,37 @@ def _require_editable(mt: m.Meeting) -> None:
                           + f" — {KINDS.get(mt.kind, mt.kind)}{(' · ' + mt.title) if mt.title else ''}")
 
 
-def _touched(mt: m.Meeting) -> None:
-    """제출·발행한 뒤 고치면 「수정됨」 — 다시 제출·발행하면 판이 오른다(이미 나간 판은 그대로)."""
-    if mt.status in ("제출", "발행"):
+def _require_item(s: Session, mt: m.Meeting, *its: m.ReportItem) -> None:
+    """장(`report_item`)을 **고치거나 지우는** 자리 — 그 장을 만든 PC 에서만 한다 (S6).
+
+    장은 각자 자기 파일에 쌓이므로 **새로 넣는 것**은 같은 부서의 두 PC 가 함께 할 수 있다(서로 덮지 않는다).
+    그러나 이미 있는 장을 고치면 쓰기가 내 파일을 가리켜 0행이 되므로(그 줄은 남의 파일에 있다)
+    여기서 막고 **어디서 고치는지** 알려 준다.
+    """
+    _require_editable(mt)
+    from modules import store
+    for it in its:
+        if it is not None and not store.row_is_mine(s, "report_item", "id", it.id):
+            raise StudioError(store.row_reason(item_owner(mt), f"회의자료 장 「{(it.line or '')[:20]}」"))
+
+
+def _require_row(s: Session, mt: m.Meeting, what: str) -> None:
+    """회의 **줄**을 고치는 자리 — 같은 부서라도 그 줄을 만든 PC 에서만 한다 (S6)."""
+    _require_editable(mt)
+    from modules import store
+    if not store.row_is_mine(s, "meeting", "id", mt.id):
+        raise StudioError(store.row_reason(item_owner(mt),
+                                           f"{KINDS.get(mt.kind, mt.kind)}{(' 「' + mt.title + '」') if mt.title else ''}"
+                                           f" {what}"))
+
+
+def _touched(s: Session, mt: m.Meeting) -> None:
+    """제출·발행한 뒤 고치면 「수정됨」 — 다시 제출·발행하면 판이 오른다(이미 나간 판은 그대로).
+
+    S6 — 그 회의 줄이 내 파일에 없으면(같은 부서의 다른 PC 가 만들었다) **조용히 넘어간다**:
+    표시용 칸이라 못 적어도 잃는 것이 없고, 막으면 장 편집이 되지 않는다.
+    """
+    if mt.status in ("제출", "발행") and may_edit_row(s, mt):
         mt.status = "수정됨"
 
 
@@ -189,8 +273,9 @@ def move_dept(s: Session, mt: m.Meeting, dept_id: str, step: int) -> None:
     i = ids.index(dept_id)
     j = max(0, min(len(ids) - 1, i + (1 if step > 0 else -1)))
     ids[i], ids[j] = ids[j], ids[i]
+    _require_row(s, mt, "부서 순서")        # S6 — 순서는 회의 줄의 칸이다(그 줄을 가진 PC 에서만)
     mt.order_json = json.dumps(ids)
-    _touched(mt)
+    _touched(s, mt)
     s.flush()
 
 
@@ -239,7 +324,7 @@ def fill_from_ledger(s: Session, mt: m.Meeting, dept_id: str) -> int:
         n += 1
     if not n:
         raise StudioError("넣을 열린 이슈가 없습니다. 그 부서 원장에 진행 중인 이슈가 없으면 빈 칸으로 둬도 됩니다.")
-    _touched(mt)
+    _touched(s, mt)
     s.flush()
     return n
 
@@ -336,7 +421,7 @@ def add_item(s: Session, mt: m.Meeting, block_id: str, src: str = "원장") -> m
     it = m.ReportItem(meeting_id=mt.id, kind="single", block_id=b.id, line=_default_line(s, b), form=form,
                       order_no=_next_order(s, mt), src=src, dept_id=b.owner_department_id if mt.kind == "share" else None)
     s.add(it)
-    _touched(mt)
+    _touched(s, mt)
     s.flush()
     return it
 
@@ -350,7 +435,8 @@ def start(s: Session, mt: m.Meeting, mode: str) -> list[m.ReportItem]:
         raise StudioError("이미 장이 있습니다. 시작 방식은 빈 자료일 때만 고릅니다.")
     if mode not in ("carry", "blank"):
         raise StudioError("시작 방식을 골라주세요.")
-    mt.start_mode = mode
+    if may_edit_row(s, mt):         # S6 — 다음에 쓸 기본값 기억. 남의 PC 가 만든 줄이면 조용히 넘어간다
+        mt.start_mode = mode
     out = []
     if mode == "carry":
         groups = dict(candidates(s, mt))
@@ -364,7 +450,7 @@ def start(s: Session, mt: m.Meeting, mode: str) -> list[m.ReportItem]:
 
 def update_item(s: Session, it: m.ReportItem, field: str, value) -> None:
     mt = s.get(m.Meeting, it.meeting_id)
-    _require_editable(mt)
+    _require_item(s, mt, it)
     if field == "line":
         value = str(value or "").strip()
         if len(value) > LINE_MAX:
@@ -388,7 +474,7 @@ def update_item(s: Session, it: m.ReportItem, field: str, value) -> None:
         it.tag_on = bool(value)
     else:
         raise StudioError(f"고칠 수 없는 항목입니다: {field}")
-    _touched(mt)
+    _touched(s, mt)
     s.flush()
 
 
@@ -399,9 +485,10 @@ def reorder(s: Session, mt: m.Meeting, ids: list[int]) -> None:
     mine = {it.id: it for it in items(s, mt)}
     if set(ids) != set(mine):
         raise StudioError("장 목록이 바뀌었습니다. 화면을 새로 고친 뒤 다시 옮겨주세요.")
+    _require_item(s, mt, *mine.values())        # S6 — 순서는 모든 장의 칸을 고친다(한 장이라도 남의 것이면 멈춘다)
     for n, iid in enumerate(ids):
         mine[iid].order_no = (n + 1) * 10
-    _touched(mt)
+    _touched(s, mt)
     s.flush()
 
 
@@ -420,11 +507,11 @@ def _drop_links(s: Session, it: m.ReportItem) -> None:
 def remove_item(s: Session, it: m.ReportItem) -> dict:
     """장 빼기 — 되돌리기용 스냅숏을 돌려준다(이슈는 그대로)."""
     mt = s.get(m.Meeting, it.meeting_id)
-    _require_editable(mt)
+    _require_item(s, mt, it)
     snap = snapshot(s, it)
     _drop_links(s, it)
     s.delete(it)
-    _touched(mt)
+    _touched(s, mt)
     s.flush()
     return snap
 
@@ -439,7 +526,7 @@ def restore(s: Session, mt: m.Meeting, snap: dict) -> m.ReportItem:
     if it.kind == "summary":
         for n, bid in enumerate(snap.get("ids", [])):
             s.add(m.ReportItemBlock(item_id=it.id, block_id=bid, order_no=n))
-    _touched(mt)
+    _touched(s, mt)
     s.flush()
     return it
 
@@ -454,7 +541,7 @@ def add_metric_item(s: Session, mt: m.Meeting) -> m.ReportItem:
     it = m.ReportItem(meeting_id=mt.id, kind="metric", form="card", tag_on=False, line="이번 주 지표", order_no=_next_order(s, mt),
                       src="지표", dept_id=mt.owner_dept_id)
     s.add(it)
-    _touched(mt)
+    _touched(s, mt)
     s.flush()
     return it
 
@@ -472,7 +559,7 @@ def add_table_item(s: Session, mt: m.Meeting, table_id: int) -> m.ReportItem:
     it = m.ReportItem(meeting_id=mt.id, kind="table", form="card", tag_on=False, line=t.name, order_no=_next_order(s, mt),
                       src="기간 표", dept_id=mt.owner_dept_id, table_id=t.id)
     s.add(it)
-    _touched(mt)
+    _touched(s, mt)
     s.flush()
     return it
 
@@ -483,6 +570,7 @@ def summarize(s: Session, mt: m.Meeting, item_ids_: list[int]) -> m.ReportItem:
     picked = [it for it in items(s, mt) if it.id in set(item_ids_) and it.kind in ("single", "summary")]
     if len(picked) < 2:
         raise StudioError("요약하려면 장을 두 개 이상 골라주세요.")
+    _require_item(s, mt, *picked)               # S6 — 고른 장을 빼고 하나로 모으므로 다 내 파일 것이어야 한다
     ids = [bid for it in picked for bid in item_ids(s, it)]
     hulls = sorted({h for h in (w.block_hull(s, b) for b in ids) if h})
     summ = m.ReportItem(meeting_id=mt.id, kind="summary", block_id=ids[0], form="card", tag_on=False, order_no=picked[0].order_no,
@@ -495,14 +583,14 @@ def summarize(s: Session, mt: m.Meeting, item_ids_: list[int]) -> m.ReportItem:
     s.flush()
     for n, bid in enumerate(ids):
         s.add(m.ReportItemBlock(item_id=summ.id, block_id=bid, order_no=n))
-    _touched(mt)
+    _touched(s, mt)
     s.flush()
     return summ
 
 
 def unsummarize(s: Session, it: m.ReportItem) -> list[m.ReportItem]:
     mt = s.get(m.Meeting, it.meeting_id)
-    _require_editable(mt)
+    _require_item(s, mt, it)
     if it.kind != "summary":
         raise StudioError("요약 장이 아닙니다.")
     ids, base, dept = item_ids(s, it), it.order_no, it.dept_id
@@ -516,12 +604,13 @@ def unsummarize(s: Session, it: m.ReportItem) -> list[m.ReportItem]:
                          order_no=base + n, src="요약에서 풂", dept_id=dept)
         s.add(x)
         out.append(x)
-    _touched(mt)
+    _touched(s, mt)
     s.flush()
     return out
 
 
 def _freeze(s: Session, mt: m.Meeting, status: str) -> m.MeetingVersion:
+    _require_row(s, mt, status)         # S6 — 판은 그 회의 줄과 **같은 파일**에 쌓인다(0행 방지)
     if mt.status == status and latest_version(s, mt) is not None and not changes(s, mt):
         raise StudioError(f"이미 {status}한 {mt.version}판과 같습니다. 고친 것이 생기면 다시 {status}해주세요.")
     mt.version = (mt.version or 0) + 1

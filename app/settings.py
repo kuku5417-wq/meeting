@@ -42,7 +42,8 @@ def database_url() -> str:
 
 
 # ── 저장 소유자(결정 ⑩, M17 S2) ─
-# 값은 `MEETING_OWNER`("공용" 또는 부서 ID) · `MEETING_DEPT`(붙일 부서 파일). 둘 다 없으면 지금까지와 같은 단독 모드.
+# 값은 `MEETING_OWNER`("공용" 또는 **작성자 PC** 키 `D3`·`D3a` — S6 결정 ⑩-b ㉮) ·
+# `MEETING_DEPT`(이 PC 가 속한 부서, `D3a` 처럼 모양으로 알 수 있으면 생략). 둘 다 없으면 단독 모드.
 # 판정과 지도는 전환 지점 `modules/store.py` 에 있다 — 여기서는 화면·점검이 쓰는 입구만 둔다.
 def store_mode() -> str:
     from modules import store
@@ -70,6 +71,10 @@ PUBLISH_KEEP_DAYS = _int("MEETING_PUBLISH_KEEP_DAYS", 30)       # 그 앞은 날
 PUBLISH_OVERWRITE = (cfg.value("MEETING_PUBLISH_OVERWRITE") or "off").strip().lower() in ("on", "1", "true", "yes")
 PUBLISH_DELAY_SEC = _int("MEETING_PUBLISH_DELAY_SEC", 3)        # 저장 뒤 이만큼 모아서 한 번에 올린다(사람을 기다리게 하지 않는다)
 PUBLISH_RETRY_SEC = _int("MEETING_PUBLISH_RETRY_SEC", 60)       # 끊겨서 못 올렸으면 이 주기로 다시 시도
+# S6 — 이름 바꾸기(`os.replace`) 재시도. Windows 는 남이 **읽는 중인** 파일을 덮어쓰지 못하므로
+# (남의 PC 의 받아오기가 우리 게시본을 읽는 순간) 짧게 몇 번 다시 해 본다. 그래도 안 되면 다음 주기.
+PUBLISH_REPLACE_TRIES = _int("MEETING_PUBLISH_REPLACE_TRIES", 5)
+PUBLISH_REPLACE_WAIT_MS = _int("MEETING_PUBLISH_REPLACE_WAIT_MS", 200)
 
 
 def publish_status() -> dict:

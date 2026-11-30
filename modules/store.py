@@ -103,15 +103,55 @@ published/dept-D7.db ─┘ fetched/dept-D7.db ─┘   (읽기 전용)       mi
 - `attachments()` = 내가 쓰는 로컬 파일 둘(백업·무결성·표 만들기가 보는 것) · `read_attachments()` = 거기에
   합본을 더한 **연결이 실제로 붙이는 것**. 합본은 파생물이라 백업·점검 대상이 아니다.
 
-## split 모드의 한계 — 아직 못 하는 것 (2026-11-30 리뷰에서 확인)
+## S6 (2026-11-30) — 소유 모델 마무리 + 파일·번호를 작성자 PC 단위로 + 게시 재시도
 
-1. **부서당 쓰는 PC 는 한 대다.** 띠와 ID 코드가 **부서 단위**라 같은 부서의 두 PC 는 같은 번호를 뽑는다.
-   쓰기 차례와 「남의 판은 덮지 않는다」가 **판이 사라지는 것**은 막지만, 두 로컬 파일의 입력을 합치지는
-   못한다(둘째 PC 의 입력은 로컬에 남고 올라가지 않는다). 둘째 PC 를 쓰려면 PC 단위 코드와 합치기 경로가
-   필요하다 — 결정 ⑩-b 로 **하기로 정해졌고 S6 의 일**이다. 합본은 파일이 20개 넘게 늘어나는 것을 전제로 짰다.
-2. 공용 소유 표(`meeting`·`meeting_version`·`directive`·`app_setting`)의 소유 모델이 아직 `OPEN_SHARED` 다 —
-   부서 PC 가 쓴 그 줄은 자기 로컬 `shared.db` 에만 남고 **올라가지 않는다**. S6 가 양쪽 표로 가른다.
-   그 전에는 **split 모드를 여러 PC 에 배포하지 않는다**(store-reviewer 조건).
+결정 ⑩-b(2026-11-30 사용자 결정) 셋을 구현한다. S5 까지 남아 있던 두 구멍이 여기서 닫힌다.
+
+- **㉯ 회의 줄·판·지시사항·설정이 「소유가 줄마다 갈리는 양쪽 표」가 됐다**(`ROW_OWNED`).
+  - `meeting`·`meeting_version` — `owner_dept_id` 가 있으면 그 **부서 파일**, 없으면(공유회·팀장 회의)
+    **공용 파일**. 그래서 부서가 화면을 열어 생긴 회의 줄이 **자기 파일에 담겨 올라간다**
+    (S4 까지는 로컬 `shared.db` 에만 남아 아무 데도 가지 않았다). 공유회·팀장 회의 줄은 **기획만** 만든다
+    (`studio.ensure_week_meetings` 가 조용히 건너뛰고, 명시적으로 만들려 하면 한국어로 안내한다).
+  - `directive` — 만드는 것은 진행자(공용), **완료 보고는 그 부서**가 `reports_id` 를 차린 **새 줄**로
+    자기 파일에 쌓는다(`closure` 와 같은 모양 — 결정 ⑩-a). 읽을 때 합쳐 보인다(`run.directive_json`).
+  - `app_setting` — **키마다** 주인이 다르다(`setting_owner`): 지표 평소 범위는 부서(`…:<부서>`),
+    경보 날수는 공용. 표는 위 `DEPT_SETTING_KEYS` 옆에 있다.
+  - 이 표들은 밴드를 더하지 않고 **우선순위**로 가린다(`view_sql`) — 내 파일 → 게시본 → 남은 로컬 파일.
+- **㉮ 파일·번호가 작성자 PC 단위다.** `MEETING_OWNER=D3a` → 파일 `dept-D3a.db` · 띠 10301 · ID 코드 `D3A`.
+  부서 하나에서 과장·호선 담당자도 1차 초안을 쓰므로 파일이 부서 단위면 늦게 올린 쪽이 남의 입력을 덮는다.
+  **업무 권한은 부서 단위**(`may_write`)이고, 「그 **줄**을 고칠 수 있나」는 한 칸 더 좁다 —
+  줄은 한 파일에만 있어서, 내 파일에 없는 줄을 고치면 0행이 된다(ORM 단건은 `StaleDataError` 로 터지고
+  일괄 문장은 조용히 사라진다). 두 겹으로 막는다:
+  ① **그물** — `install_orm_hooks` 의 `before_update`·`before_delete` 가 **모든 표**에서 내 파일에 없는 줄을
+     거부한다(`row_in_file`). 어느 길로 와도 0행 쓰기가 일어나지 않는다.
+  ② **안내** — 서비스 층이 먼저 한국어로 어디서 고치는지 말해 준다(`row_is_mine`+`row_reason`:
+     `writing.require_owner` 이슈 · `studio._require_item` 장 · `studio._require_row` 회의 줄 ·
+     `run.require_meeting_row` 진행 화면 · `run.complete_directive` 지시 보고).
+  **쓰는 쪽을 바꾼 자리 둘** — `carry_over.carry_over` 는 **내 파일 블록만** 이어받는다(남의 블록은 그 PC 가
+  이어받고 합본으로 함께 보인다. 안 그러면 화면을 여는 것만으로 죽는다) · `app_setting` 은 ORM 이 아니라
+  `setting_put()` 으로 **늘 내 파일에** 넣는다(같은 부서의 다른 PC 가 적은 같은 키를 고치지 않는다).
+  파일이 20개를 넘어도 붙이는 것은 늘 3개다(S5 의 합본).
+- **게시 재시도**(`replace_retry`) — 남의 받아오기가 우리 게시본을 읽는 중이면 Windows 에서
+  `os.replace` 가 `PermissionError` 다. 짧게 몇 번 다시 하고, 그래도 안 되면 다음 주기로 미룬다.
+
+## split 모드의 한계 — 알고 쓰는 것 (2026-11-30)
+
+1. **부서 안에서 「한 줄」은 그것을 만든 PC 가 고친다.** 같은 부서라도 파일이 PC 마다 따로라
+   D3b 가 D3a 의 줄을 고치면 0행이 되므로 **막고 안내한다**(위 ①②). 1차 초안·메모·장은 각자 자기
+   파일에 **새로** 쌓이므로 서로 덮지 않고, 화면에서는 줄의 부서 칸으로 **한 부서로 묶여** 보인다.
+   그래서 같은 부서의 두 사람이 **각자 쓰는** 일은 다 되고, **남이 쓴 줄을 고치는** 일만 그 PC 에서 한다:
+   - 그 주 부서 회의자료의 **제출·발행·부서 순서**는 그 회의 줄을 만든 PC(그 주에 화면을 먼저 연 PC)에서.
+     부장·스텝이 제출하는 업무 흐름과 맞지만, 다른 PC 가 먼저 열었으면 안내를 보고 그 PC 에서 눌러야 한다.
+   - 남이 넣은 **장**의 한 줄 고치기·빼기·순서 바꾸기도 그 PC 에서. 내 장은 내가 고친다.
+   **S8 실측에서 사람이 볼 항목**이다 — 업무 흐름과 맞는지, 아니면 「제출 PC」를 따로 정할지.
+2. **같은 주·같은 부서 회의 줄이 둘 생기는 좁은 틈**이 남아 있다. 만들기 **직전에 한 번 받아오므로**
+   (`studio.ensure_week_meetings` → `fetch_now`) 보통은 생기지 않지만, 두 PC 가 **같은 몇 초 안에**
+   그 주 화면을 처음 열면 각자 자기 파일에 만든다. 그러면 `week_meetings` 가 둘을 돌려주고 공유회는
+   먼저 받은 쪽 판을 참조한다(둘째 PC 의 제출이 「미제출」로 보인다). 지금은 **S8 실측 항목**이고,
+   없애려면 그 줄의 id 를 (주차·부서)로 **결정적으로** 만들어야 한다 — 사람 결정이 필요하다.
+3. 같은 부서의 두 PC 가 **지표 평소 범위**를 각자 다르게 적으면 각 PC 는 자기 값을 본다(키가 같다).
+   남이 보는 값은 합본에서 먼저 접힌 쪽이다(`FOLD_TABLES` — 겹침 경고가 아니다).
+   부서 안에서 한 사람이 정하는 값이라 그대로 뒀다.
 """
 from __future__ import annotations
 
@@ -145,11 +185,10 @@ SCHEMA_MIX = "mix"              # 합본(S5) — 받아온 남의 판을 모은 
 MASTER_TABLES = frozenset({
     "department", "person", "ship_type", "owner", "sister_group", "hull", "system", "maker",
     "equipment_model", "installed_equipment", "component", "test_item", "symptom_code", "cause_code",
-    "app_setting",
-})
-# 공용 — 회의·판·승인
+})   # `app_setting` 은 S6 에서 빠졌다 — 경보 날수는 공용, 지표 평소 범위는 부서다(결정 ⑩-b ㉰ → `ROW_OWNED`)
+# 공용 — 회의 기록·승격 산물
 SHARED_ONLY = MASTER_TABLES | {
-    "week", "meeting", "meeting_version", "meeting_comment", "directive", "meeting_candidate", "case_card",
+    "week", "meeting_comment", "meeting_candidate", "case_card",
 }   # 편집 잠금(`edit_lock`)은 표가 아니다 — S3 에서 NAS 잠금 파일로 옮겼다(발견 2, `app/services/locks.py`)
 # 부서 — 자기 작성물
 DEPT_ONLY = frozenset({
@@ -161,10 +200,29 @@ DEPT_ONLY = frozenset({
 # 양쪽 — 두 파일에 다 있고, 읽기는 합침 뷰로 합친다
 #   `closure` (S4, 결정 ⑩-a) — 요청 줄은 부서 파일, 승인·보류는 공용 파일에 **새 줄**로 쌓인다.
 #   `block_transfer` (S4) — 이관 대장. 이관한 쪽이 자기 파일에 적고, 읽을 때 최신값이 현재 담당이다.
-SPLIT_TABLES = ("alias", "report_item", "report_item_block", "closure", "block_transfer")
+#   `meeting`·`meeting_version`·`directive`·`app_setting` (S6, 결정 ⑩-b ㉯㉰) — 아래 `ROW_OWNED` 참고.
+SPLIT_TABLES = ("alias", "report_item", "report_item_block", "closure", "block_transfer",
+                "meeting", "meeting_version", "directive", "app_setting")
+# 소유가 **줄마다** 갈리는 양쪽 표 (S6 — 결정 ⑩-b ㉯㉰)
+#   `meeting`·`meeting_version` — `owner_dept_id` 가 있는 회의(부서 자료)는 그 부서, 비어 있으면
+#     (공유회·팀장 회의) 공용. 발견 3(`report_item` 소유자 = 그 회의의 `owner_dept_id`)과 앞뒤가 맞는다.
+#   `directive` — 만드는 것은 진행자(공용), **완료 보고는 그 부서**(`reports_id` 가 차려진 새 줄).
+#   `app_setting` — 키마다 주인이 다르다(`setting_owner`). 지표 「평소 범위」는 부서, 경보 날수는 공용.
+#
+# 이 표들은 다른 양쪽 표와 **달리 다룬다**. 두 가지다.
+#  ① 정수 id 에 **밴드를 더하지 않는다.** 다른 표가 이 id 를 가리키는데 그 표는 **한 파일에만** 있다
+#    (`meeting_comment.meeting_id`·`meeting_candidate.meeting_id` 는 공용 파일에만 있고, 한 파일에만
+#    있는 표는 밴드가 0 이다). 밴드를 더하면 그 조인이 끊긴다. 번호가 겹치지 않는 근거는
+#    S4 의 **PK 띠**다 — 파일·PC 마다 다른 자리에서 번호를 뽑는다(`pk_base`).
+#  ② 읽을 때 **같은 PK 는 한 번만** 보인다 — 내 파일 → 게시본(합본) → 남은 로컬 파일 순으로 이긴다.
+#    밴드가 없으므로 가리지 않으면 **낡은 로컬 사본이 게시본과 나란히 둘이 보인다**
+#    (`week_meetings` 가 같은 회의를 두 번 돌려준다). 그래서 여기는 더하기가 아니라 **우선순위**다.
+ROW_OWNED = frozenset({"meeting", "meeting_version", "directive", "app_setting"})
 # 합본에서 겹치면 **설계대로 접히는** 표 — docs/10 2장: 별칭은 양쪽이 더하고 읽을 때
 # `(text, target_kind, scope_hull_id)` 로 중복을 접는다. 그 UNIQUE 충돌은 경고가 아니다(`folded` 로 센다).
-FOLD_TABLES = frozenset({"alias"})
+#   `app_setting` (S6) — 같은 부서의 두 PC 가 `metric_range_weeks:D3` 를 각자 적으면 **같은 키**가 된다.
+#   둘 다 그 부서의 값이라 어느 쪽이 남아도 맞다 → 겹침 경고가 아니다(2026-11-30 리뷰 지적).
+FOLD_TABLES = frozenset({"alias", "app_setting"})
 
 # ── 공용 소유 표를 누가 만드나 (S4 할 일 6) ─────────────────────────────────
 # split 모드에서 부서 PC 가 공용 표에 쓰면 그 줄은 **자기 로컬 `shared.db` 에만 남고 아무 데도 올라가지 않는다**
@@ -179,15 +237,13 @@ DERIVED_SHARED = frozenset({"week"})
 #    `alias` 는 원칙 5 대로 부서도 더할 수 있어 양쪽 표다.
 #    ⚠ `directive` 는 여기 넣지 않는다 — 만드는 것은 진행자지만 **부서가 「한 줄 보고로 완료」** 를 쓴다
 #      (CLAUDE.md 9장 용어 · `run.complete_directive`). 막으면 그 보고가 서버 오류가 된다. → ③
-GUARDED_TABLES = (MASTER_TABLES - {"app_setting"}) | {
+GUARDED_TABLES = MASTER_TABLES | {
     "case_card", "meeting_candidate", "meeting_comment",
 }
-# ③ **사람 결정 대기** — 부서 화면이 지금 쓰고 있어서 막으면 화면이 죽는다. 세고 한 번 알린다(S2 와 같다).
-#    `meeting`·`meeting_version`: 부서 회의자료의 회의 줄을 부서 소유로 옮길지(발견 3 과 어긋남) 결정이 필요하다.
-#    `app_setting`: 경보 일수·지표 평소 범위를 부서가 정할 수 있어야 하나(업무 결정).
-#    ⚠ 이 둘이 정해지기 전에는 split 모드를 여러 PC 에 배포하지 않는다(store-reviewer 조건).
-#    `directive`: 진행자가 만들고 **부서가 완료 보고를 쓴다** — 둘로 갈린 표라 소유자를 정해야 한다.
-OPEN_SHARED = frozenset({"meeting", "meeting_version", "app_setting", "directive"})
+# ③ **사람 결정 대기** — 부서 화면이 지금 쓰고 있어서 막으면 화면이 죽는 표. **S6 에서 비워졌다** —
+#    `meeting`·`meeting_version`·`directive`·`app_setting` 은 결정 ⑩-b 로 **줄마다 주인이 갈리는 양쪽 표**
+#    (`ROW_OWNED`)가 됐다. 다시 여기에 들 표가 생기면 그것은 **여러 PC 배포를 멈추는 표시**다.
+OPEN_SHARED: frozenset[str] = frozenset()
 
 
 def owner_of(table: str) -> str:
@@ -202,21 +258,64 @@ def owner_of(table: str) -> str:
 
 
 # ── 이 PC 는 누구인가 ───────────────────────────────────────────────────────
+# S6(결정 ⑩-b ㉮) — 소유자는 **부서가 아니라 작성자 PC** 다. 부서 하나에서 과장·호선 담당자도 1차 초안을
+# 쓰므로(용어 「1차 초안」) 파일이 부서 단위면 늦게 올린 쪽이 남의 입력을 덮는다. 그래서 소유자 키에
+# **PC 를 구분하는 자리**를 둔다 — `D3a`·`D3b`. 파일(`dept-D3a.db`)·PK 띠·ID 코드가 그 단위로 갈리고,
+# **업무 권한은 부서 단위**로 본다(`may_write` — D3a 와 D3b 는 둘 다 D3 자료를 쓴다, 각자 자기 파일에).
+_PC_SLOT_RE = re.compile(r"([A-Za-z]+[0-9]{1,3})([A-Za-z])")      # D3a → (D3, a)
+
+
 def owner_key() -> str | None:
-    """`MEETING_OWNER` — "공용" 또는 부서 ID(D3 …). 비면 None = single 모드."""
+    """`MEETING_OWNER` — "공용" 또는 **작성자 PC** 키(`D3`·`D3a` …). 비면 None = single 모드.
+
+    PC 자리는 **소문자로 맞춘다** — `D3a` 와 `D3A` 는 띠·ID 코드가 같고 Windows·NAS 에서 파일 이름
+    `dept-D3a.db`/`dept-D3A.db` 도 같은 파일이다(2026-11-30 리뷰 지적). 맞춰 두면 둘은 **같은 소유자**가 되어
+    쓰기 차례·「남의 판은 덮지 않는다」가 그대로 걸린다(같은 `MEETING_OWNER` 를 두 PC 에 준 것과 같은 상태).
+    """
     v = (cfg.value("MEETING_OWNER") or "").strip()
     if not v:
         return None
-    return SHARED if v.lower() in ("공용", "shared", "co", "common") else v
+    if v.lower() in ("공용", "shared", "co", "common"):
+        return SHARED
+    mt = _PC_SLOT_RE.fullmatch(v)
+    return f"{mt.group(1)}{mt.group(2).lower()}" if mt else v
+
+
+def owner_dept(owner: str | None) -> str | None:
+    """소유자 키에서 **부서만** — `D3a` → `D3`, `D3` → `D3`, 공용은 공용 (S6, 결정 ⑩-b ㉮).
+
+    PC 자리는 **파일과 번호**를 가르는 데만 쓰고, 「이 자료를 고칠 수 있나」는 부서로 본다.
+    부서 ID 가 `D3` 꼴이 아니면(`자재부` 처럼) 모양을 모르니 그대로 돌려준다 — 그런 곳은
+    `MEETING_DEPT` 로 부서를 따로 준다(`dept_key`).
+    """
+    if not owner:
+        return owner
+    own = owner.strip()
+    if own == SHARED:
+        return SHARED
+    mt = _PC_SLOT_RE.fullmatch(own)
+    return mt.group(1) if mt else own
+
+
+def pc_slot(owner: str | None = None) -> str:
+    """그 소유자의 PC 자리 — `D3a` → `a`, 자리가 없으면 빈 문자열."""
+    own = (owner if owner is not None else owner_key()) or ""
+    mt = _PC_SLOT_RE.fullmatch(own.strip())
+    return mt.group(2) if mt else ""
 
 
 def dept_key() -> str:
-    """붙일 부서 파일의 부서 ID. `MEETING_DEPT` → (소유자가 부서면) 그 부서 → "공용"."""
+    """이 PC 가 속한 부서 ID — 부서 PC 면 **소유자 키의 부서 자리**, 공용 PC 면 `MEETING_DEPT`(또는 공용).
+
+    `MEETING_DEPT` 는 소유자 키의 모양으로 부서를 알 수 없을 때(`자재부PC1` 처럼) 쓰는 받침이다.
+    소유자 키가 그 값으로 시작하면 그것을 믿고, 아니면 **키에서 뽑은 부서**를 쓴다 — 둘이 어긋날 때
+    `MEETING_DEPT` 를 믿으면 내가 쓰는 파일의 부서와 권한이 갈려 **자기 자료도 못 고친다**.
+    """
     v = (cfg.value("MEETING_DEPT") or "").strip()
-    if v:
-        return v
     own = owner_key()
-    return own if own and own != SHARED else SHARED
+    if not own or own == SHARED:
+        return v or SHARED
+    return v if v and own.startswith(v) else (owner_dept(own) or own)
 
 
 def mode() -> str:
@@ -233,27 +332,40 @@ def own_schema() -> str:
     return SCHEMA_CO if owner_key() == SHARED else SCHEMA_DP
 
 
-def dept_file_name(dept_id: str) -> str:
+def dept_file_name(owner: str) -> str:
     """부서 파일 이름 — ASCII 로 둔다(NAS·압축·로그에서 안전하게).
 
+    S6 부터 **소유자(작성자 PC) 단위**다 — `D3a` → `dept-D3a.db`. 같은 부서의 두 PC 가 **다른 파일**을
+    쓰므로 서로 덮지 않고, 화면에서는 줄의 `department_id` 로 **한 부서로 묶여** 보인다.
+
     `MEETING_DEPT` 없는 공용 PC 는 `dept-none` 이다 — 공용 PC 도 **부서 표가 있는 파일 하나**는 붙여야
-    `block`·`memo` 같은 이름이 풀려 기존 쿼리가 돈다(비어 있어도 된다). 8개 부서를 한꺼번에 보는 것은
-    합본(S6)이 맡는다.
+    `block`·`memo` 같은 이름이 풀려 기존 쿼리가 돈다(비어 있어도 된다). 부서 파일 전부를 한꺼번에
+    보는 것은 합본(S5)이 맡는다.
     """
-    if not dept_id or dept_id == SHARED:
+    if not owner or owner == SHARED:
         return "dept-none"
-    safe = re.sub(r"[^A-Za-z0-9_-]", "_", dept_id)
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", owner)
     return f"dept-{safe}"
 
 
+def dp_name() -> str:
+    """붙이는 부서 파일 이름 — 부서 PC 면 **내 파일**, 공용 PC 면 빈 `dept-none`.
+
+    `own_name()` 과 늘 같아야 한다(부서 PC 라면) — 다르면 **붙이지 않은 파일을 게시**하게 된다.
+    그래서 `MEETING_DEPT` 는 파일 이름에 넣지 않는다(그것은 「이 PC 가 속한 부서」일 뿐이다).
+    """
+    own = owner_key()
+    return dept_file_name(own) if own and own != SHARED else "dept-none"
+
+
 def attachments() -> list[tuple[str, Path]]:
-    """**내가 쓰는** 로컬 파일 — 2개(내 부서 + 공용). 백업·무결성·표 만들기가 보는 것도 이것이다.
+    """**내가 쓰는** 로컬 파일 — 2개(내 파일 + 공용). 백업·무결성·표 만들기가 보는 것도 이것이다.
 
     합본(남의 게시본)은 여기에 들지 않는다 — 파생물이라 백업할 것이 없다(`read_attachments()` 참고).
     """
     if not is_split():
         return []
-    return [(SCHEMA_DP, pc.owner_db_path(dept_file_name(dept_key()))),
+    return [(SCHEMA_DP, pc.owner_db_path(dp_name())),
             (SCHEMA_CO, pc.owner_db_path("shared"))]
 
 
@@ -280,10 +392,18 @@ def read_attachments() -> list[tuple[str, Path]]:
 
 # ── 쓰기 권한 (발견 1·3) ────────────────────────────────────────────────────
 def may_write(owner: str) -> bool:
-    """이 PC 가 `owner`(SHARED 또는 부서 ID) 소유의 자료를 고칠 수 있는가."""
+    """이 PC 가 `owner`(SHARED 또는 부서 ID) 소유의 자료를 고칠 수 있는가 — **부서 단위**로 본다.
+
+    S6(결정 ⑩-b ㉮) — 파일은 작성자 PC 단위지만 **업무 권한은 부서 단위**다: `D3a` 와 `D3b` 는 둘 다
+    D3 부서 자료를 쓴다(각자 자기 파일에). 「그 **줄**을 고칠 수 있나」는 한 칸 더 좁다 —
+    줄은 한 파일에만 있으므로 `row_is_mine()` 으로 본다.
+    """
     if not is_split():
         return True              # single 모드 = 한 PC 가 전부 쓴다(지금 방식)
-    return owner == owner_key()
+    mine = owner_key()
+    if owner == SHARED or mine == SHARED:
+        return owner == mine     # 공용 자료는 공용 PC 만, 공용 PC 는 부서 자료를 쓰지 않는다
+    return owner_dept(owner) == dept_key()
 
 
 def may_write_masters() -> bool:
@@ -310,8 +430,113 @@ def report_item_owner(owner_dept_id: str | None) -> str:
     """발견 3 — 회의자료 줄(`report_item`)의 소유자 = 그 **회의의 `owner_dept_id`**.
 
     값이 있으면 그 부서, 비어 있으면(팀장 정보회의·부서 현안 공유회) 공용.
+    S6 — `meeting`·`meeting_version` 줄의 소유자도 **같은 규칙**이다(결정 ⑩-b ㉯, `meeting_owner`).
     """
     return (owner_dept_id or "").strip() or SHARED
+
+
+def meeting_owner(owner_dept_id: str | None) -> str:
+    """회의 줄(`meeting`·`meeting_version`)의 소유자 (S6, 결정 ⑩-b ㉯).
+
+    부서 자료(`owner_dept_id` 있음) → 그 부서 파일 · 공유회·팀장 회의(비어 있음) → 공용 파일.
+    그래서 **부서가 화면을 열어 생긴 회의 줄이 자기 파일에 담겨 게시로 올라간다**(S4 까지는 로컬
+    `shared.db` 에만 남아 아무 데도 가지 않았다). 공유회·팀장 회의 줄은 기획(공용)만 만든다.
+    """
+    return report_item_owner(owner_dept_id)
+
+
+# ── 설정 키는 누가 정하나 (S6 — 결정 ⑩-b ㉰) ────────────────────────────────
+# 「설정은 지표만 부서, 경보 날수는 공용」(2026-11-30 사용자 결정). `app_setting` 은 키마다 주인이 다르다.
+#
+# | 키 | 주인 | 왜 |
+# |---|---|---|
+# | `alert_days:<이벤트>` (일정 경보 날수) | **공용**(기획) | 팀 전체에 같아야 하는 값이다 |
+# | `metric_range_weeks` (지표 평소 범위 기본값) | **공용**(기획) | 부서가 정하지 않았을 때 쓰는 팀 기본값 |
+# | `metric_range_weeks:<부서>` (그 부서의 평소 범위) | **그 부서** | 평소 범위는 부서마다 다르다 |
+#
+# 부서 키는 **키 자체에 부서를 적는다** — 그래야 두 부서의 값이 같은 PK 로 부딪히지 않고, 공유회에서
+# 남의 부서 값도 읽을 수 있다. single 모드는 접미 없는 옛 키를 그대로 쓴다(지금 동작 그대로).
+DEPT_SETTING_KEYS = ("metric_range_weeks",)         # `<키>:<부서>` 꼴이면 그 부서가 주인
+
+
+def setting_owner(key: str) -> str:
+    """그 설정 키를 **누가** 정하나 — "공용" 또는 부서 ID (위 표)."""
+    base, _, scope = (key or "").strip().partition(":")
+    return scope if base in DEPT_SETTING_KEYS and scope else SHARED
+
+
+def setting_value(s, key: str) -> str | None:
+    """설정 한 줄 읽기 — 합침 뷰로 본다(같은 키는 한 번만 보인다: 내 파일 → 게시본 → 남은 로컬 파일)."""
+    from sqlalchemy import text as _text
+    got = s.execute(_text('SELECT value FROM app_setting WHERE key = :k'), {"k": key}).first()
+    return got[0] if got else None
+
+
+def setting_put(s, key: str, value: str) -> None:
+    """설정 한 줄 쓰기 — 늘 **내 파일에** 넣거나 고친다 (S6).
+
+    합침 뷰에는 **남의 파일 줄**이 보일 수 있다 — 같은 부서의 다른 PC 가 적은 같은 키다(`…:D3`).
+    그 줄을 ORM 으로 고치면 내 파일에 없어서 막힌다(`row_in_file`). 설정 값은 둘 다 그 부서의 값이고
+    합본에서 설계대로 접히므로(`FOLD_TABLES`), **내 파일에 내 줄을 둔다**.
+    수식(`route_write`)이 `app_setting` 을 내 파일로 돌리므로 문장 하나로 끝난다.
+
+    ⚠ `expire_all()` 은 **보내지 않은 ORM 변경을 버린다** — 설정만 다루는 라우트에서 부른다
+    (`alerts.set_defaults`·`metrics.set_range_weeks`). 다른 변경과 섞인 세션에서는 부르지 않는다.
+    """
+    from sqlalchemy import text as _text
+    own = setting_owner(key)
+    if not may_write(own):          # 함수 안에서도 본다 — 새 호출처가 공용 키를 부서 파일에 넣지 못하게
+        raise StoreReadOnly(readonly_reason(own, f"업무 설정({key})"))
+    s.execute(_text("INSERT OR REPLACE INTO app_setting (key, value) VALUES (:k, :v)"),
+              {"k": key, "v": value})
+    s.expire_all()          # ORM 이 기억한 옛 줄을 버린다(방금 쓴 값이 바로 읽히게)
+
+
+def setting_key(base: str, dept_id: str | None = None) -> str:
+    """쓸 때 쓰는 키 이름 — split 모드의 부서 키는 `<키>:<부서>`, 그 밖은 접미 없이.
+
+    `dept_id` 를 주지 않으면 이 PC 의 부서다. 공용 PC·single 모드는 **접미가 없다**(팀 기본값).
+    """
+    if base not in DEPT_SETTING_KEYS or not is_split():
+        return base
+    dept = (dept_id or dept_key() or "").strip()
+    return f"{base}:{dept}" if dept and dept != SHARED else base
+
+
+# ── 그 줄이 내 파일에 있나 (S6 — 결정 ⑩-b ㉮) ──────────────────────────────
+def row_in_file(connection, table: str, pk_cols, pk_vals) -> bool:
+    """그 줄이 **내 소유자 파일**에 있나 — 연결(Connection)로 본다. single 모드면 늘 True.
+
+    파일이 작성자 PC 단위가 되면(㉮) 같은 부서 자료도 **한 파일**에만 있다. 내 파일에 없는 줄을 고치면
+    쓰기 수식이 내 파일을 가리켜 **0행**이 된다 — ORM 단건이면 `StaleDataError` 로 터지고,
+    일괄 문장이면 조용히 사라진다. 그래서 고치기 전에 이것으로 본다.
+    """
+    if not is_split():
+        return True
+    sch = schema_of(table)
+    if not sch:
+        return True                     # 소유자 지도에 없는 표 — 손대지 않는다
+    where = " AND ".join(f'"{c}" = ?' for c in pk_cols)
+    got = connection.exec_driver_sql(
+        f'SELECT 1 FROM {sch}."{table}" WHERE {where} LIMIT 1', tuple(pk_vals)).first()
+    return got is not None
+
+
+def row_is_mine(s, table: str, pk_col: str, pk) -> bool:
+    """`row_in_file` 을 Session 으로 — 서비스 층이 쓰기 전에 보고 `row_reason()` 으로 안내한다.
+
+    자동 flush 를 끄고 읽는다 — 아직 보내지 않은 변경이 있는 자리(`_touched`)에서 불리기 때문이다.
+    """
+    if not is_split():
+        return True
+    with s.no_autoflush:
+        return row_in_file(s.connection(), table, (pk_col,), (pk,))
+
+
+def row_reason(owner: str, what: str = "") -> str:
+    """같은 부서라도 그 줄을 **만든 PC** 에서만 고친다(㉮) — 화면에 그대로 쓰는 한국어 한 줄."""
+    return (f"읽기만 - {what or '이 줄'} 은 {owner_label(owner)}의 다른 PC(그 줄을 만든 PC)에서 고칩니다. "
+            "같은 부서라도 파일이 PC 마다 따로라 여기서 고치면 남지 않습니다")
 
 
 # ── 파일·표 만들기 ─────────────────────────────────────────────────────────
@@ -362,21 +587,28 @@ def band_index(owner: str | None) -> int:
     | 소유자 | 띠 |
     |---|---|
     | 공용 | 1 |
-    | `D3` 처럼 `D` + 숫자 | 1000 + 숫자 (D3 → 1003) |
+    | `D3`·`D3a` 처럼 `D` + 숫자 (+ PC 자리) | 10000 + 숫자×100 + PC 자리 (D3 → 10300, D3a → 10301) |
     | 그 밖(글자만·네 자리 숫자…) | 100 ~ 999 (글자에서 뽑는다) |
 
     세 구간을 가른 이유: 「접두를 버리고 숫자만 쓰기」로 하면 `D0` 이 공용과, `A3` 이 `D3` 과 같은 띠가 된다
     (2026-11-30 리뷰 지적). 셋째 구간은 글자에서 뽑으므로 **다른 두 소유자가 같은 띠에 들 수 있다** —
     그때는 `band_conflicts()` 가 서버 창과 설정 화면에 올린다(부서 ID 를 `D1`~`D9` 로 두면 생기지 않는다).
+
+    S6(결정 ⑩-b ㉮) — **PC 자리를 띠에 넣었다**(`a`→1 … `z`→26). 같은 부서의 두 PC 가 **다른 띠**에서
+    번호를 뽑아야 정수 PK·ID 가 겹치지 않는다. 글자에서 뽑는 셋째 구간에 맡기면 crc 가 겹칠 수 있어
+    (같은 부서 안에서 조용히 번호가 겹치는 것이 ㉮ 가 막으려는 바로 그 일이다) 자리로 못 박았다.
+    둘째 구간이 1000+ → 10000+ 로 바뀌었다 — 이미 쌓인 줄의 id 는 그대로고(원칙 8) 새 번호만 다른
+    자리에서 센다(`next_pk` 는 내 띠 안만 본다). 띠 최대 ~10만 × `PK_BAND`(1조) = 1e17 로 64비트 안이다.
     """
     if not owner:
         return 0                                    # single 모드 — 띠를 쓰지 않는다(지금 동작 그대로)
     own = owner.strip()
     if own == SHARED:
         return 1
-    mt = re.fullmatch(r"[Dd]([0-9]{1,3})", own)
+    mt = re.fullmatch(r"[Dd]([0-9]{1,3})([A-Za-z]?)", own)
     if mt:
-        return 1000 + int(mt.group(1))              # 사람이 읽어도 어느 PC 가 쓴 번호인지 보인다
+        slot = ord(mt.group(2).lower()) - 96 if mt.group(2) else 0      # a → 1 … z → 26, 없으면 0
+        return 10_000 + int(mt.group(1)) * 100 + slot   # 사람이 읽어도 어느 PC 가 쓴 번호인지 보인다
     import zlib
     return 100 + zlib.crc32(own.encode("utf-8")) % 900
 
@@ -519,13 +751,32 @@ def view_sql(combined_tables: set[str] | None = None) -> list[str]:
             srcs[0] = (srcs[0][0], 0)       # **첫 출처는 그대로** — 밴드는 둘 이상일 때 가르기 위한 것이다.
             #                                 한 파일에만 있는 표에 밴드를 더하면 읽은 id 로 고치지 못한다(실측).
         # 밴드는 **정수 칸에만** 더한다 — 글자 PK(`week.id` = '2026-W43')에 더하면 값이 망가진다(실측).
-        banded = {c.name for c in table.columns
-                  if c.name in ("id",) + BANDED_REFS.get(name, ()) and isinstance(c.type, Integer)}
+        # `ROW_OWNED` 표는 아예 더하지 않는다(위 주석 ① — 한 파일에만 있는 표가 이 id 를 가리킨다).
+        banded = set() if name in ROW_OWNED else {
+            c.name for c in table.columns
+            if c.name in ("id",) + BANDED_REFS.get(name, ()) and isinstance(c.type, Integer)}
 
         def cols(off: int, t=table) -> str:
             return ", ".join(
                 (f'"{c.name}" + {off} AS "{c.name}"' if off and c.name in banded else f'"{c.name}"')
                 for c in t.columns)
+
+        pk = [c.name for c in table.primary_key.columns]
+        sel = ", ".join(f'"{c}"' for c in pk)
+        lhs = sel if len(pk) == 1 else f"({sel})"
+        if name in ROW_OWNED:
+            # 소유가 **줄마다** 갈리는 표(S6) — 밴드를 더하지 않고 **우선순위**로 가린다.
+            # 내 파일 → 게시본(합본) → 남은 로컬 파일. 앞의 것에 같은 PK 가 있으면 뒤에서 뺀다.
+            # 그래서 ① 내가 만든 줄은 내 파일 것이 보이고 ② 남의 소유 줄은 **소유자의 게시본**이 보이고
+            # (부서 PC 의 낡은 로컬 `shared.db` 사본이 공용 PC 가 고친 줄을 가리지 않는다 — S5 리뷰 필수 1)
+            # ③ 같은 줄이 두 곳에 있어도 화면에 **한 번만** 나온다.
+            seq = [srcs[0][0]] + ([SCHEMA_MIX] if in_comb else []) + [x for x, _ in srcs[1:]]
+            parts = []
+            for i, sch in enumerate(seq):
+                skip = " AND ".join(f'{lhs} NOT IN (SELECT {sel} FROM {p}."{name}")' for p in seq[:i])
+                parts.append(f'SELECT {cols(0)} FROM {sch}."{name}"' + (f" WHERE {skip}" if skip else ""))
+            out.append(f'CREATE TEMP VIEW "{name}" AS ' + " UNION ALL ".join(parts))
+            continue
 
         parts = [f'SELECT {cols(off)} FROM {sch}."{name}"' for sch, off in srcs]
         if in_comb and name in SPLIT_TABLES:
@@ -536,9 +787,6 @@ def view_sql(combined_tables: set[str] | None = None) -> list[str]:
             # 소유자가 하나인 표는 같은 PK 가 둘이면 **한 줄이 두 군데 있는 것**이다(낡은 사본·이관 전 사본).
             # 그때는 **소유자 쪽**을 쓴다 — 내가 소유자면 내 파일이 이기고(브리프 5), 아니면 합본이 이긴다
             # (부서 PC 의 로컬 `shared.db` 가 공용 PC 가 고친 줄을 가리던 것 — S5 리뷰 필수 1).
-            pk = [c.name for c in table.primary_key.columns]
-            sel = ", ".join(f'"{c}"' for c in pk)
-            lhs = sel if len(pk) == 1 else f"({sel})"
             mine = f'SELECT {cols(0)} FROM {SCHEMA_MIX}."{name}"'
             if owns_table(name):
                 where = " AND ".join(f'{lhs} NOT IN (SELECT {sel} FROM {sch}."{name}")' for sch, _ in srcs)
@@ -622,11 +870,12 @@ def guard_write(sql: str) -> None:
         raise StoreReadOnly(readonly_reason(SHARED, f"{kind}({table})"))
     if table in DERIVED_SHARED:
         return                                  # ① 파생 — 어느 PC 에서나 같은 값이 나온다(올리지 않아도 된다)
-    if table in SHARED_ONLY:                    # ③ 사람 결정 대기 — 막으면 화면이 죽으므로 세고 한 번 알린다
+    if table in SHARED_ONLY:                    # ③ 소유 모델을 아직 안 정한 표 — S6 뒤로는 비어 있다
         FOREIGN_WRITES[table] = FOREIGN_WRITES.get(table, 0) + 1
         if FOREIGN_WRITES[table] == 1:
             print(f"[meeting] 주의: 공용 소유 표 {table} 에 이 PC(소유자 {owner_key()})가 씁니다 "
-                  "- 이 줄은 이 PC 에만 남습니다(소유 모델 결정 전까지 여러 PC 배포 금지)", flush=True)
+                  "- 이 줄은 이 PC 에만 남습니다. 소유자를 정해(ROW_OWNED 또는 GUARDED_TABLES) "
+                  "docs/10 2장과 함께 고쳐야 여러 PC 에 배포할 수 있습니다", flush=True)
 
 
 def prepare_statement(sql: str) -> str:
@@ -736,7 +985,40 @@ def install(engine) -> None:
 #   ② 담당 부서가 바뀌면 **이관 대장**에 한 줄 적는다 (`before_flush`) — 행은 옮기지 않는다(원칙 8).
 # ② 를 쓰기 지점마다 부르지 않고 여기 두는 이유: 담당 부서를 고치는 길이 하나가 아니고
 #   (`carry_over.transfer` · 일괄 이관 · 이전 스크립트), 한 군데라도 빠지면 **대장이 조용히 틀린다**.
+#   ③ 소유가 **줄마다** 갈리는 표에 **남의 소유 줄을 만들지 못하게** 막는다(S6, `_guard_row_owner`).
+#     화면·서비스 층이 먼저 한국어로 안내하고(`studio`·`run`·`metrics`·`alerts`), 여기는 **마지막 그물**이다 —
+#     어느 길로 와도 부서 PC 가 공유회 회의 줄이나 공용 설정을 자기 파일에 만들지 못한다(fail closed).
 _orm_hooked = False
+
+
+_ROW_LABELS = {"meeting": "회의 줄", "meeting_version": "회의 판", "directive": "지시사항",
+               "app_setting": "업무 설정", "report_item": "회의자료 장", "report_item_block": "장에 이은 이슈",
+               "block": "이슈", "memo": "메모", "section": "주간 자료", "block_history": "주간 한 줄",
+               "metric_value": "지표 값", "metric_def": "지표", "metric_table": "기간 표",
+               "metric_cell": "기간 표 칸", "photo": "사진", "annotation": "사진 마킹", "closure": "종결 줄"}
+
+
+def _row_label(obj) -> str:
+    """화면에 쓰는 표 이름 — 모르는 표는 표 이름 그대로(사람이 어느 자료인지 알아보게)."""
+    tbl = getattr(type(obj), "__tablename__", "") or ""
+    return _ROW_LABELS.get(tbl, f"{tbl} 줄" if tbl else "줄")
+
+
+def row_owner_of(connection, obj) -> str | None:
+    """소유가 줄마다 갈리는 표(`ROW_OWNED`)의 **그 줄** 주인 — 모르면 None (S6)."""
+    tbl = getattr(type(obj), "__tablename__", "")
+    if tbl in ("meeting",):
+        return meeting_owner(getattr(obj, "owner_dept_id", None))
+    if tbl == "meeting_version":
+        got = connection.exec_driver_sql(                   # 그 회의가 어느 부서 것인가(합침 뷰로 본다)
+            "SELECT owner_dept_id FROM meeting WHERE id = ?", (getattr(obj, "meeting_id", None),)).first()
+        return meeting_owner(got[0] if got else None)
+    if tbl == "directive":
+        # 만드는 것은 진행자(공용), **완료 보고는 그 부서**(`reports_id` 가 차려진 새 줄) — 결정 ⑩-b ㉯
+        return (getattr(obj, "dept_id", None) or SHARED) if getattr(obj, "reports_id", None) else SHARED
+    if tbl == "app_setting":
+        return setting_owner(getattr(obj, "key", "") or "")
+    return None
 
 
 def install_orm_hooks() -> None:
@@ -747,6 +1029,34 @@ def install_orm_hooks() -> None:
     from sqlalchemy.orm import Session as _Session
 
     from app.db import Base
+
+    @event.listens_for(Base, "before_insert", propagate=True)
+    def _guard_row_owner(mapper, connection, target):  # noqa: ANN001
+        if not is_split():
+            return
+        own = row_owner_of(connection, target)
+        if own is not None and not may_write(own):
+            raise StoreReadOnly(readonly_reason(own, _row_label(target)))
+
+    # ③-b **내 파일에 없는 줄은 고치지도 지우지도 않는다** (S6 리뷰 필수 — 결정 ⑩-b ㉮).
+    # 파일이 작성자 PC 단위가 되면 **부서 소유 줄도** 한 파일에만 있다. `may_write` 는 부서까지만 보므로
+    # 같은 부서의 둘째 PC 가 남의 파일 줄을 고치면 0행이 되어 `StaleDataError` 로 터지거나 조용히 사라진다.
+    # 서비스 층이 먼저 한국어로 안내하고(`studio._require_item`·`writing.require_owner` …) 여기가 그물이다.
+    def _guard_row_edit(mapper, connection, target):  # noqa: ANN001
+        if not is_split():
+            return
+        tbl = mapper.local_table
+        if tbl is None:
+            return
+        pks = [c.name for c in tbl.primary_key.columns]
+        vals = [getattr(target, tbl.columns[c].key, None) for c in pks]
+        if not pks or any(v is None for v in vals):
+            return                      # 번호가 아직 없는 줄 — 고칠 대상이 아니다
+        if not row_in_file(connection, tbl.name, pks, vals):
+            raise StoreReadOnly(row_reason(owner_key() or SHARED, _row_label(target)))
+
+    event.listens_for(Base, "before_update", propagate=True)(_guard_row_edit)
+    event.listens_for(Base, "before_delete", propagate=True)(_guard_row_edit)
 
     @event.listens_for(Base, "before_insert", propagate=True)
     def _band_pk(mapper, connection, target):  # noqa: ANN001
@@ -880,6 +1190,28 @@ class _PublishStop(Exception):
 
 class _PublishWait(Exception):
     """지금은 올리지 않고 **다음 기회에** 올린다 — 같은 부서의 다른 PC 가 올리는 중(S4 할 일 4)."""
+
+
+def replace_retry(src: Path, dst: Path, tries: int | None = None, wait_ms: int | None = None) -> int:
+    """`os.replace` 를 **짧게 몇 번** 다시 해 본다 — 돌려주는 것은 쓴 횟수 (S6, S5 인계).
+
+    Windows 는 **누군가 읽는 중인 파일을 덮어쓰지 못한다**(`PermissionError`). 남의 PC 의 받아오기가
+    바로 그 순간 우리 게시본을 읽고 있으면 게시가 그 자리에서 실패한다. 자료를 잃지는 않지만
+    (다음 주기에 다시 올린다) **PC 가 늘면 게시가 밀린다** — 받아오기의 복사는 짧으니 몇백 ms 뒤에는
+    대개 풀린다. 그래도 안 되면 예외를 **그대로 올려** 다음 기회로 미룬다(S3 의 계약 그대로).
+    """
+    from app import settings as app_settings
+    n = max(1, int(app_settings.PUBLISH_REPLACE_TRIES if tries is None else tries))
+    gap = max(0, int(app_settings.PUBLISH_REPLACE_WAIT_MS if wait_ms is None else wait_ms)) / 1000
+    for i in range(n):
+        try:
+            os.replace(src, dst)
+            return i + 1
+        except PermissionError:         # 읽는 중이다 — 조금 기다렸다 다시
+            if i == n - 1:
+                raise
+            time.sleep(gap)
+    return n                            # 닿지 않는다(위에서 돌려주거나 올린다)
 
 
 # ── 부서 안 「쓰기 차례」 (S4 할 일 4) ──────────────────────────────────────
@@ -1135,7 +1467,8 @@ def publish(force: bool = False, when: datetime | None = None, overwrite: bool =
     사람이 두 PC 의 입력을 합친 뒤에만 쓴다.
     """
     out: dict = {"mode": mode(), "ok": True, "published": [], "skipped": [], "failed": [],
-                 "at": None, "dir": "", "versions": [], "removed": [], "waited": False}
+                 "at": None, "dir": "", "versions": [], "removed": [], "waited": False,
+                 "replace_tries": 0}
     tgt = own_file()
     if tgt is None:
         out["skipped"].append("single 모드 - 게시할 소유자 파일이 없습니다")
@@ -1200,7 +1533,8 @@ def publish(force: bool = False, when: datetime | None = None, overwrite: bool =
                 raise _PublishWait(f"{name} - 올리는 동안 쓰기 차례를 잃었습니다. 잠시 뒤 다시 올립니다")
             ver = _keep_version(dst, name, hours > 0 or days > 0, when)   # ④ 직전 판 보관(덤 - 실패해도 계속)
             try:
-                os.replace(dst_tmp, dst)                # ⑤ 이름 바꾸기 = 이 순간부터 새 판
+                # ⑤ 이름 바꾸기 = 이 순간부터 새 판. 남의 받아오기가 읽는 중이면 짧게 몇 번 다시 해 본다(S6)
+                out["replace_tries"] = replace_retry(dst_tmp, dst)
             except OSError:
                 if ver is not None:                     # 못 바꿨으면 방금 쌓은 판도 되돌린다(중복이 쌓이지 않게)
                     try:
@@ -1410,6 +1744,9 @@ def _combine(files: list[Path], gen: str) -> dict:
     **양쪽에 나뉘는 표**(`closure`·`block_transfer`·`alias`·`report_item`…)는 덧붙이는 **기록**이라
     한 줄도 사라지면 안 된다(종결 승인·이관 줄). 그래서 그 표는 **파일마다 다른 밴드**를 정수 PK 와
     딸린 참조 칸에 더해 담는다 — 두 파일이 같은 번호를 써도 겹치지 않는다(S5 리뷰 필수 2).
+    **소유가 줄마다 갈리는 표**(`ROW_OWNED` — 회의·판·지시·설정)는 밴드를 더하지 **않는다**(머리글 ①):
+    다른 표가 그 정수 id 를 가리키고 그 표는 한 파일에만 있어서다. 번호가 겹치지 않는 근거는 S4 의 PK 띠고,
+    그래도 겹치면 아래 `dropped` 에 잡혀 설정 화면에 뜬다.
     그 밖(소유자가 하나인 표)은 `INSERT OR IGNORE` 로 흘리고 **센다**: `dropped`(사람이 봐야 하는 겹침,
     어느 파일·표인지 `drops` 에 남긴다)와 `folded`(설계대로 접히는 `alias` 중복 — docs/10 2장)로 나눈다.
     평소 `dropped` 는 0 이다: S4 뒤 새 번호는 소유자 띠에서 나오고(`pk_base`), S7 이 가를 옛 자료는
@@ -1452,7 +1789,8 @@ def _combine(files: list[Path], gen: str) -> dict:
                     if not keep:
                         continue
                     banded = {c.name for c in table.columns
-                              if name in SPLIT_TABLES and isinstance(c.type, Integer)
+                              if name in SPLIT_TABLES and name not in ROW_OWNED
+                              and isinstance(c.type, Integer)
                               and c.name in ("id",) + BANDED_REFS.get(name, ())}
                     q = ", ".join(f'"{c}"' for c in keep)
                     sel = ", ".join(f'"{c}" + {off}' if c in banded else f'"{c}"' for c in keep)
@@ -1696,7 +2034,8 @@ def status() -> dict:
             "fetch": fetch_status(),            # S5 — 「마지막으로 받은 시각」·남의 판 개수
             "reads": [{"schema": s, "path": str(p)} for s, p in read_attachments()],
             "band": band_index(owner_key()), "id_code": owner_code(), "band_warnings": list(BAND_WARNINGS),
-            # 공용 소유 표에 이 PC 가 쓴 횟수 — 그 줄은 이 PC 에만 남는다(소유 모델 결정 대기, 할 일 6)
+            "pc": pc_slot() or "-",             # S6 — 같은 부서 안에서 이 PC 를 가르는 자리(`D3a` 의 `a`)
+            # 공용 소유 표에 이 PC 가 쓴 횟수 — S6 뒤로는 평소 비어 있다(`OPEN_SHARED` 가 비었다)
             "shared_writes": dict(FOREIGN_WRITES),
             "files": [{"schema": s, "path": str(p), "exists": p.exists()} for s, p in attachments()]}
 

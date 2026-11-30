@@ -57,8 +57,14 @@ def candidates(s: Session, week_id: str, dept_id: str) -> list[m.Block]:
 
 
 def carry_over(s: Session, week_id: str, dept_id: str) -> list[str]:
-    """열린 블록을 이번 주 섹션으로 이어받는다. 다시 불러도 중복되지 않는다. 이어온 블록 ID 목록."""
-    blocks = candidates(s, week_id, dept_id)
+    """열린 블록을 이번 주 섹션으로 이어받는다. 다시 불러도 중복되지 않는다. 이어온 블록 ID 목록.
+
+    **결정 ⑩-b ㉮ (M17 S6)** — 소유자별 파일에서는 **내 파일에 있는 블록만** 이어받는다.
+    이 함수는 화면을 열 때마다 불리고 `b.status` 를 고치므로, 같은 부서의 다른 PC 가 만든 블록까지
+    건드리면 그 쓰기가 0행이 되어(줄이 그 PC 파일에 있다) **화면 전체가 StaleDataError 로 죽는다**.
+    남의 파일 블록은 **그 PC 가 화면을 열 때** 이어받고, 그 이어받기 줄은 합본으로 함께 보인다.
+    """
+    blocks = [b for b in candidates(s, week_id, dept_id) if w.may_edit_block(s, b)]
     if not blocks:
         return []
     sec = w.get_section(s, week_id, dept_id, create=True)

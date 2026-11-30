@@ -120,9 +120,11 @@ def meeting_records(s: Session, block_id: str) -> list[dict]:
     for c, mt in s.execute(select(m.MeetingComment, m.Meeting).join(m.Meeting, m.Meeting.id == m.MeetingComment.meeting_id)
                            .where(m.MeetingComment.block_id == block_id).order_by(m.MeetingComment.id)):
         out.append({"week": mt.week_id, "label": f"{mt.title or '회의'} {'결정' if c.kind == 'decision' else '코멘트'}", "text": c.text})
+    from app.services import run as rn        # 결정 ⑩-b ㉯ — 완료 보고는 **따로 쌓인 줄**이라 합쳐 본다(M17 S6)
     for d, mt in s.execute(select(m.Directive, m.Meeting).join(m.Meeting, m.Meeting.id == m.Directive.meeting_id)
-                           .where(m.Directive.block_id == block_id).order_by(m.Directive.id)):
-        out.append({"week": mt.week_id, "label": f"{mt.title or '회의'} 지시({d.status})", "text": d.text + (f" — {d.done_note}" if d.done_note else "")})
+                           .where(m.Directive.block_id == block_id, m.Directive.reports_id.is_(None)).order_by(m.Directive.id)):
+        st, note, _dw = rn.directive_state(s, d)
+        out.append({"week": mt.week_id, "label": f"{mt.title or '회의'} 지시({st})", "text": d.text + (f" — {note}" if note else "")})
     from app.services import importer as im
     out += im.records_for(s, block_id)
     return sorted(out, key=lambda x: x["week"])[-8:]

@@ -37,10 +37,13 @@ def options() -> list[tuple[str, str]]:
 
 
 # ── 기본 경보 일수(설정) ────────────────────────────────
+# **결정 ⑩-b ㉰ (M17 S6)** — 경보 날수는 **팀 전체에 같아야** 하는 값이라 기획(공용)이 정하고 공용 파일에
+# 담긴다(`store.setting_owner('alert_days:…')` = 공용). 부서 PC 는 **읽기만** 한다.
 def default_days(s: Session, code: str) -> int:
-    v = s.get(m.AppSetting, f"alert_days:{code}")
+    from modules import store
+    v = store.setting_value(s, f"alert_days:{code}")
     try:
-        return int(v.value) if v and v.value.strip() else DEFAULT_DAYS
+        return int(v) if (v or "").strip() else DEFAULT_DAYS
     except ValueError:
         return DEFAULT_DAYS
 
@@ -50,6 +53,9 @@ def defaults(s: Session) -> list[dict]:
 
 
 def set_defaults(s: Session, form) -> int:
+    from modules import store
+    if not store.may_write(store.SHARED):
+        raise AlertError(store.readonly_reason(store.SHARED, "일정 경보 날수"))
     n = 0
     for c, _ in options():
         raw = str(form.get(f"d_{c}", "")).strip()
@@ -61,12 +67,8 @@ def set_defaults(s: Session, form) -> int:
             raise AlertError(f"{short(c)}: 경보 일수는 숫자로 적어주세요.") from None
         if not 0 <= days <= 180:
             raise AlertError(f"{short(c)}: 경보 일수는 0~180일로 적어주세요.")
-        row = s.get(m.AppSetting, f"alert_days:{c}")
-        if row is None:
-            s.add(m.AppSetting(key=f"alert_days:{c}", value=str(days)))
-            n += 1
-        elif row.value != str(days):
-            row.value = str(days)
+        if store.setting_value(s, f"alert_days:{c}") != str(days):
+            store.setting_put(s, f"alert_days:{c}", str(days))   # S6 — 늘 내 파일에(공용 PC 만 쓴다)
             n += 1
     s.flush()
     return n

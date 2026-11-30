@@ -175,6 +175,11 @@ class Directive(Base):
     done_note: Mapped[str] = mapped_column(Text, default="")
     done_week_id: Mapped[str | None] = mapped_column(String(8))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    # 결정 ⑩-b ㉯ (M17 S6) — **완료 보고는 그 부서가 새 줄로** 쌓는다(`closure` 와 같은 모양, 결정 ⑩-a).
+    # 지시를 만드는 것은 진행자(공용 파일)이고 그 줄은 부서 PC 에서 고칠 수 없다(파일을 넘는 UPDATE 는 0행).
+    # 그래서 완료 보고는 **그 지시를 가리키는 새 줄**(이 칸에 그 지시 id)을 부서 파일에 넣고, 읽을 때 합친다.
+    # 비어 있으면 그것이 **지시 자체**다(화면·목록은 이 줄만 센다 — `run.directive_json`).
+    reports_id: Mapped[int | None] = mapped_column(ForeignKey("directive.id"), index=True)
 
 
 class MeetingCandidate(Base):

@@ -179,30 +179,46 @@ class MetricView:
     extra: dict = field(default_factory=dict)
 
 
-def range_weeks(s: Session) -> int:
-    v = s.get(m.AppSetting, "metric_range_weeks")
-    try:
-        n = int(v.value) if v and v.value.strip() else RANGE_WEEKS
-    except ValueError:
-        return RANGE_WEEKS
-    return min(max(n, RANGE_WEEKS_MIN), RANGE_WEEKS_MAX)
+# ── 평소 범위 기간 (설정) ───────────────────────────────
+# **결정 ⑩-b ㉰ (M17 S6)** — 「평소 범위」는 **부서마다 다르다**(지표가 부서마다 다르니까). 그래서 이 값은
+# 부서가 정하고 **부서 파일**에 담긴다: 키가 `metric_range_weeks:<부서>` 다(`store.setting_key`).
+# 접미 없는 `metric_range_weeks` 는 기획이 정하는 **팀 기본값**이고 공용 파일에 있다(single 모드의 옛 키와
+# 같은 이름이라 지금까지 넣은 값이 그대로 기본값으로 쓰인다).
+def range_weeks(s: Session, dept_id: str | None = None) -> int:
+    """평소 범위를 잡는 최근 주 수 — 그 부서 값 → 팀 기본값 → 기본 상수."""
+    from modules import store
+    keys = [store.setting_key("metric_range_weeks", dept_id)]
+    if keys[0] != "metric_range_weeks":
+        keys.append("metric_range_weeks")               # 부서가 정하지 않았으면 팀 기본값
+    for k in keys:
+        v = store.setting_value(s, k)
+        if not (v or "").strip():
+            continue
+        try:
+            return min(max(int(v), RANGE_WEEKS_MIN), RANGE_WEEKS_MAX)
+        except ValueError:
+            return RANGE_WEEKS
+    return RANGE_WEEKS
 
 
-def set_range_weeks(s: Session, raw) -> bool:
-    """설정 화면 — 평소 범위를 잡는 최근 주 수. 바뀌었으면 True."""
+def set_range_weeks(s: Session, raw, dept_id: str | None = None) -> bool:
+    """설정 화면 — 평소 범위를 잡는 최근 주 수. 바뀌었으면 True.
+
+    split 모드의 부서 PC 는 **자기 부서 키**에 쓴다(공용 PC·single 모드는 팀 기본값 키 그대로).
+    """
+    from modules import store
     try:
         n = int(str(raw or "").strip())
     except ValueError:
         raise w.WriteError("평소 범위 기간은 숫자(주)로 적어주세요.") from None
     if not RANGE_WEEKS_MIN <= n <= RANGE_WEEKS_MAX:
         raise w.WriteError(f"평소 범위 기간은 {RANGE_WEEKS_MIN}~{RANGE_WEEKS_MAX}주로 적어주세요.")
-    row = s.get(m.AppSetting, "metric_range_weeks")
-    if row is None:
-        s.add(m.AppSetting(key="metric_range_weeks", value=str(n)))
-    elif row.value == str(n):
+    key = store.setting_key("metric_range_weeks", dept_id)
+    if not store.may_write(store.setting_owner(key)):
+        raise w.WriteError(store.readonly_reason(store.setting_owner(key), "지표 평소 범위 기간"))
+    if store.setting_value(s, key) == str(n):
         return False
-    else:
-        row.value = str(n)
+    store.setting_put(s, key, str(n))        # S6 — 늘 내 파일에 쓴다(남의 PC 가 적은 같은 키를 고치지 않는다)
     s.flush()
     return True
 
@@ -223,7 +239,7 @@ def view(s: Session, d: m.MetricDef, week_id: str) -> MetricView:
     series = [vals[x].value if x in vals else None for x in wks]
     past = [r.value for r in s.scalars(select(m.MetricValue).where(
         m.MetricValue.metric_def_id == d.id, m.MetricValue.week_id < week_id, m.MetricValue.value.is_not(None))
-        .order_by(m.MetricValue.week_id.desc()).limit(range_weeks(s)))]
+        .order_by(m.MetricValue.week_id.desc()).limit(range_weeks(s, d.department_id)))]
     lo, hi, src = normal_range(d, past)
     cur = vals.get(week_id)
     v = cur.value if cur else None
@@ -331,7 +347,12 @@ def delete_table(s: Session, t: m.MetricTable) -> None:
                                                                       (m.MetricCell.plan.is_not(None)) | (m.MetricCell.actual.is_not(None))))
     if n:
         raise w.WriteError(f"'{t.name}' 에 값이 {n}칸 있어 지울 수 없습니다 — 숨기기를 쓰세요.")
+    from modules import store
+    if not store.row_is_mine(s, "metric_table", "id", t.id):    # S6 — 그 표를 만든 PC 에서 지운다
+        raise w.WriteError(store.row_reason(t.department_id, f"기간 표 「{t.name}」"))
     s.execute(delete(m.MetricCell).where(m.MetricCell.table_id == t.id))
+    # 일괄 문장은 **내 파일만** 고친다(수식) — 남의 PC 가 이 표를 그리던 장은 그 PC 가 다시 열 때
+    # 「지워짐」으로 바뀐다(표가 없어 그릴 것이 없다). 0행이어도 자료를 잃지 않는다.
     s.execute(update(m.ReportItem).where(m.ReportItem.table_id == t.id).values(table_id=None))   # 그 표를 그리던 장은 「지워짐」으로
     s.delete(t)
     s.flush()

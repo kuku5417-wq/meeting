@@ -73,11 +73,14 @@ def get_section(s: Session, week_id: str, dept_id: str, create: bool = False) ->
 
 
 def _next_seq(s: Session, model, prefix: str, width: int) -> str:
-    """사람이 읽는 ID 발급 — `ISS-2026-0142`(단독) · `ISS-2026-D3-0007`(소유자별 파일, 결정 ⑩ S4).
+    """사람이 읽는 ID 발급 — `ISS-2026-0142`(단독) · `ISS-2026-D3A-0007`(소유자별 파일, 결정 ⑩ S4·S6).
 
     「기존 최대 + 1」은 두 PC 가 **같은 번호**를 뽑는다(각자 자기 파일만 보기 때문에).
     그래서 split 모드에서는 접두에 **소유자 코드**를 끼우고 그 코드 안에서만 번호를 센다 —
     코드가 다르면 번호가 겹칠 수 없다. 이미 있는 ID 는 그대로 둔다(원칙 8 — 부서를 옮겨도 안 바뀐다).
+
+    S6(결정 ⑩-b ㉮) — 코드는 **작성자 PC** 단위다(`D3a` → `D3A`). 같은 부서에서 과장·호선 담당자도
+    1차 초안을 쓰므로, 부서 단위 코드면 두 사람이 같은 ID 를 뽑는다.
     """
     from modules import store
     code = store.owner_code()
@@ -107,19 +110,27 @@ def transfers(s: Session, block_id: str) -> list[m.BlockTransfer]:
 
 def may_edit_block(s: Session, block: m.Block) -> bool:
     from modules import store
-    return store.may_write(current_dept(s, block))
+    return store.may_write(current_dept(s, block)) and store.row_is_mine(s, "block", "id", block.id)
 
 
 def require_owner(s: Session, block: m.Block, what: str = "") -> None:
-    """남의 부서 이슈를 고치려 하면 **막고 「요청」으로 안내한다**(결정 ⑩ S4 할 일 2).
+    """남의 이슈를 고치려 하면 **막고 「요청」으로 안내한다**(결정 ⑩ S4 할 일 2 · ⑩-b ㉮ S6).
 
     split 모드에서는 쓰기 문장이 내 파일을 가리키므로 남의 줄 UPDATE 가 **0행**이 된다 —
-    막지 않으면 화면은 저장된 것처럼 보이고 내용은 어디에도 남지 않는다.
+    막지 않으면 화면은 저장된 것처럼 보이고 내용은 어디에도 남지 않는다. 두 칸으로 본다:
+
+    1. **부서** — 남의 부서 이슈는 그 부서에 요청한다(`may_write`).
+    2. **그 줄** — 같은 부서라도 파일이 **작성자 PC 단위**(S6)라 그 줄을 만든 PC 에서만 고친다
+       (`row_is_mine`). 1차 초안을 여러 사람이 쓰므로 이 칸이 없으면 둘째 사람의 수정이 조용히 사라진다.
     """
     from modules import store
     own = current_dept(s, block)
     if not store.may_write(own):
         raise WriteError(store.readonly_reason(own, what or f"이슈 {block.id}"))
+    if not store.row_is_mine(s, "block", "id", block.id):
+        # 줄은 **그 이슈를 만든** 부서의 PC 파일에 있다 — 이관받은 부서가 고칠 수 없는 것도 그래서다.
+        # 안내에는 지금 담당(`own`)이 아니라 **줄이 있는 쪽**을 적는다(엉뚱한 곳에 요청하지 않게).
+        raise WriteError(store.row_reason(block.owner_department_id or own, what or f"이슈 {block.id}"))
 
 
 def new_block_id(s: Session, block_type: str, year: int) -> str:

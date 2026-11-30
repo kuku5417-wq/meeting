@@ -3500,15 +3500,15 @@ def t_store(c) -> None:
         check("S2 — 두 파일의 옛 id 가 겹쳐도 합침 뷰에서 갈라져 보인다(한 줄로 접히지 않는다)",
               len(rows) == 3 and rows.get(mine_id) == "DG2" and rows.get(1 + store.ID_BAND * 2) == "DUP", repr(rows))
         stale = ""
-        try:                                          # 남의 줄을 고치려 하면 내 줄을 덮지 않고 0행 → 바로 드러난다
+        try:                    # 남의 줄을 고치려 하면 내 줄을 덮지 않고 **쓰기 전에** 막힌다(S6 그물)
             with _Session(eng) as s:
                 other = s.get(m.Alias, 1 + store.ID_BAND * 2)
                 other.target_id = "덮어쓰기 시도"
                 s.commit()
-        except Exception as e:  # noqa: BLE001 — StaleDataError(0행)
-            stale = type(e).__name__
-        check("S2 — 남의 파일 줄을 고치면 같은 id 의 내 줄을 덮지 않고 0행으로 드러난다",
-              stale == "StaleDataError"
+        except Exception as e:  # noqa: BLE001 — S2·S4 에서는 StaleDataError(0행), S6 부터 StoreReadOnly
+            stale = f"{type(e).__name__}: {e}"
+        check("S6 — 남의 파일 줄을 고치면 내 줄을 덮지 않고 **쓰기 전에** 한국어로 막힌다(옛 0행 StaleDataError 대신)",
+              "읽기만" in stale and "다른 PC" in stale
               and sqlite3.connect(dp_path).execute(
                   f"SELECT target_id FROM alias WHERE id={mine_id}").fetchone()[0] == "EQ-1",
               stale)
@@ -3530,10 +3530,12 @@ def t_store(c) -> None:
         check("S2 발견1 — 부서 PC 가 기준정보 표에 쓰려 하면 거기서 멈춘다(남의 공용 파일에 조용히 들어가지 않는다)",
               "읽기만" in blocked and not sqlite3.connect(co_path).execute(
                   "SELECT count(*) FROM hull").fetchone()[0], blocked[:140])
-        with eng.begin() as cn:                                   # app_setting 은 부서 화면이 쓴다 — 막지 않는다
-            cn.execute(text("INSERT INTO app_setting (key, value) VALUES ('alert_days:ST', '14')"))
-        check("S2 발견1 — app_setting 은 막지 않는다(경보 일수·지표 범위를 부서 화면이 쓴다 — 소유자는 S4 에서 다시 본다)",
-              sqlite3.connect(co_path).execute("SELECT count(*) FROM app_setting").fetchone()[0] == 1)
+        with eng.begin() as cn:                                   # app_setting 은 부서 화면도 쓴다 — 막지 않는다
+            cn.execute(text("INSERT INTO app_setting (key, value) VALUES ('metric_range_weeks:D3', '6')"))
+        check("S6 — app_setting 은 키마다 주인이 갈려(㉰) 부서 값은 **내 파일**에 담긴다(막지 않는다)",
+              sqlite3.connect(dp_path).execute("SELECT count(*) FROM app_setting").fetchone()[0] == 1
+              and not sqlite3.connect(co_path).execute("SELECT count(*) FROM app_setting").fetchone()[0],
+              repr(store.setting_owner("metric_range_weeks:D3")))
 
         # ── ⑦ 발견 3 — report_item 소유자 = 회의의 owner_dept_id ──
         dept_mt, share_mt = m.Meeting(kind="dept", owner_dept_id="D3"), m.Meeting(kind="share", owner_dept_id=None)
@@ -3981,7 +3983,8 @@ def t_s4(c) -> None:
         except store.StoreReadOnly as e:
             no_raise = str(e)
         check("S4 요청 — 지시사항 완료 보고(directive)는 부서 PC 도 쓴다(막으면 한 줄 보고가 죽는다)",
-              not no_raise and store.FOREIGN_WRITES.get("directive") == 1, no_raise[:120])
+              not no_raise and "directive" not in store.FOREIGN_WRITES      # S6 — 소유자가 정해져 세지 않는다
+              and store.owner_of("directive") == "양쪽", no_raise[:120])
         with eng.begin() as cn:                 # 파생 — 어느 PC 에서나 같은 값이라 로컬 생성을 허용한다
             cn.execute(text("INSERT INTO week (id, start_date, end_date) VALUES ('2026-W45','2026-11-02','2026-11-06')"))
             cn.execute(text("INSERT INTO meeting (week_id, kind, title, status, version, order_json) "
@@ -3989,9 +3992,12 @@ def t_s4(c) -> None:
         check("S4 할 일 6 — 파생(week)은 막지 않고 세지도 않는다(계산값이라 올리지 않아도 된다)",
               "week" not in store.FOREIGN_WRITES
               and sqlite3.connect(co_path).execute("SELECT count(*) FROM week").fetchone()[0] == 2)
-        check("S4 할 일 6 — 결정 대기 표(meeting)는 막지 않고 센다 - 이 줄은 이 PC 에만 남는다",
-              store.FOREIGN_WRITES.get("meeting") == 1
-              and store.status()["shared_writes"].get("meeting") == 1, repr(store.FOREIGN_WRITES))
+        check("S6 할 일 1 — 부서 PC 가 만든 회의 줄은 **자기 파일**에 담긴다(결정 ⑩-b ㉯ — 게시로 올라간다)",
+              sqlite3.connect(dp_path).execute("SELECT count(*) FROM meeting").fetchone()[0] == 1
+              and not sqlite3.connect(co_path).execute("SELECT count(*) FROM meeting").fetchone()[0]
+              and "meeting" not in store.FOREIGN_WRITES, repr(store.FOREIGN_WRITES))
+        check("S6 — 「결정 대기」 표가 비었다(네 표의 소유자가 정해졌다 = 여러 PC 배포가 열린다)",
+              not store.OPEN_SHARED and not store.status()["shared_writes"], repr(store.FOREIGN_WRITES))
 
         # ── ⑥ 종결 승인을 새 줄로 — 요청(부서 파일) + 승인(공용 파일)이 갈려도 사라지지 않는다 ──
         with _Session(eng) as s:
@@ -4305,8 +4311,8 @@ def t_s5(c) -> None:
             s.commit()
         check("S5 — 글자 PK 에는 밴드를 더하지 않는다(week '2026-W43' 이 그대로 읽힌다)",
               wk_seen == ("2026-W43", "2026-10-19"), repr(wk_seen))
-        check("S5 — 한 파일에만 있는 표는 밴드 없이 보인다(합본이 붙어도 읽은 id 로 고칠 수 있다)",
-              sqlite3.connect(str(paths.owner_db_path("shared"))).execute(
+        check("S5 — 밴드 없는 표는 읽은 id 로 고칠 수 있다(S6: 부서 회의 줄은 **내 파일**에 담긴다)",
+              sqlite3.connect(str(paths.owner_db_path("dept-D3"))).execute(
                   "SELECT title FROM meeting WHERE id=?", (mid,)).fetchone()[0] == "고친 제목",
               f"id {mid}")
 
@@ -4481,6 +4487,442 @@ def t_s5(c) -> None:
         paths.invalidate_cache()
 
 
+def t_s6(c) -> None:
+    """결정 ⑩ M17 S6 — 소유 모델 마무리(⑩-b) · 파일·번호를 작성자 PC 단위로 · 게시 재시도.
+
+    같은 부서의 **두 PC**(D3a·D3b)와 공용 PC 를 임시 폴더에 차려 놓고, ① 부서가 화면을 열어 생긴 회의 줄이
+    자기 파일로 올라가는지 ② 공유회 줄은 기획만 만드는지 ③ 지시사항이 양쪽에서 합쳐 보이는지
+    ④ 지표 범위는 부서마다·경보 날수는 공용 하나인지 ⑤ 두 사람이 서로 덮지 않는지를 본다.
+    """
+    import shutil
+    import sqlite3
+    import tempfile as _tf
+    import threading
+
+    from sqlalchemy import select, text
+    from sqlalchemy.orm import Session as _Session
+
+    import config.paths as paths
+    from app import db as appdb
+    from app import models as m
+    from app.services import alerts as al
+    from app.services import metrics as me
+    from app.services import run as rn
+    from app.services import studio as stu
+    from app.services import writing as wr
+    from modules import store
+
+    BC = ("id, block_type, title, owner_department_id, created_week_id, status, body, row_version, origin, "
+          "draft_state, cause_text, action_text, decision_needed, important, due_event, alert_off_reason")
+
+    def blk(bid, title, dept="D3"):
+        return (f"INSERT INTO block ({BC}) VALUES ('{bid}','issue','{title}','{dept}','2026-W43','진행','',0,"
+                "'memo','none','','','',0,'','')")
+
+    # ── ① single 모드(기본) = 지금 그대로 ──
+    check("S6 — single 모드는 지금과 똑같다(가르지 않고, 설정 키는 접미 없이, ID 에 코드가 없다)",
+          store.mode() == "single" and store.view_sql() == [] and not store.read_attachments()
+          and store.setting_key("metric_range_weeks") == "metric_range_weeks"
+          and store.owner_code() == "" and store.pc_slot() == "" and store.may_write("D3"),
+          repr(store.setting_key("metric_range_weeks")))
+    check("S6 ㉯ — 회의·판·지시·설정이 「양쪽 표」가 되어 두 파일에 다 있다(소유는 줄마다 갈린다)",
+          store.ROW_OWNED <= set(store.SPLIT_TABLES)
+          and all(store.owner_of(t) == "양쪽" for t in store.ROW_OWNED)
+          and all(t in store.tables_for(store.SCHEMA_DP) and t in store.tables_for(store.SCHEMA_CO)
+                  for t in store.ROW_OWNED),
+          repr(sorted(store.ROW_OWNED)))
+    check("S6 ㉯ — 회의 줄의 소유자는 `owner_dept_id` 로 정한다(발견 3 과 같은 규칙)",
+          store.meeting_owner("D3") == "D3" and store.meeting_owner(None) == store.SHARED
+          and store.meeting_owner("  ") == store.SHARED)
+    check("S6 ㉮ — 소유자 키에서 부서와 PC 자리를 가른다(D3a = D3 부서의 a PC)",
+          (store.owner_dept("D3a"), store.pc_slot("D3a")) == ("D3", "a")
+          and store.owner_dept("D3") == "D3" and store.pc_slot("D3") == ""
+          and store.owner_dept(store.SHARED) == store.SHARED
+          and store.dept_file_name("D3a") == "dept-D3a",
+          repr((store.owner_dept("D3a"), store.pc_slot("D3a"))))
+    bands = [store.band_index(x) for x in (store.SHARED, "D3", "D3a", "D3b", "D5a")]
+    check("S6 ㉮ — 같은 부서의 두 PC 도 **다른 띠**에서 정수 PK 를 뽑는다(번호가 겹치지 않는다)",
+          len(set(bands)) == 5 and store.band_index("D3a") != store.band_index("D3b"), repr(bands))
+    check("S6 ㉰ — 설정 키의 주인: 경보 날수는 공용, 지표 평소 범위는 그 부서(팀 기본값은 공용)",
+          store.setting_owner("alert_days:ST") == store.SHARED
+          and store.setting_owner("metric_range_weeks") == store.SHARED
+          and store.setting_owner("metric_range_weeks:D3") == "D3",
+          repr(store.setting_owner("metric_range_weeks:D3")))
+
+    had = {k: os.environ.get(k) for k in ("MEETING_OWNER", "MEETING_DEPT", "MEETING_DATA_PATH",
+                                          "MEETING_STORE_PATH")}
+    tmp = Path(_tf.mkdtemp(prefix="meeting_s6_"))
+    nas = tmp / "nas"                       # 게시 폴더(PC 들이 함께 보는 곳)
+    engines = []
+
+    def be(owner, sub):
+        """그 PC 가 된다 — 소유자와 **쓰는 폴더**만 바꾼다(게시 폴더는 공유)."""
+        os.environ["MEETING_OWNER"] = owner
+        os.environ.pop("MEETING_DEPT", None)
+        os.environ["MEETING_STORE_PATH"] = str(tmp / sub)
+        os.environ["MEETING_DATA_PATH"] = str(nas)
+        paths.invalidate_cache()
+        store.prepare()
+
+    def engine():
+        e = appdb._make_engine(f"sqlite:///{paths.db_path().as_posix()}")
+        store.install(e)
+        engines.append(e)
+        return e
+
+    def seed_masters():
+        """그 PC 의 로컬 공용 파일에 기준정보를 심는다(공용 PC 가 올린 판을 받은 모양)."""
+        q = paths.owner_db_path("shared")
+        con = sqlite3.connect(str(q))
+        try:
+            con.executescript(
+                "INSERT OR IGNORE INTO department (id,name,code,order_no) VALUES ('D3','자재부','MAT',30);"
+                "INSERT OR IGNORE INTO department (id,name,code,order_no) VALUES ('D5','전장부','ELE',50);"
+                "INSERT OR IGNORE INTO week (id,start_date,end_date) "
+                "VALUES ('2026-W43','2026-10-19','2026-10-25');")
+            con.commit()
+        finally:
+            con.close()
+
+    try:
+        # ── ② 자재부 a PC — 화면을 열면 **내 부서 회의 줄만** 생긴다 ──
+        be("D3a", "pcA")
+        seed_masters()
+        eA = engine()
+        check("S6 ㉮ — 쓰는 파일·게시 대상·붙이는 파일이 **한 파일**을 가리킨다(dept-D3a)",
+              store.own_name() == "dept-D3a" and store.dp_name() == "dept-D3a"
+              and store.attachments()[0][1].name == "dept-D3a.db" and store.dept_key() == "D3"
+              and store.owner_code() == "D3A", repr(store.own_name()))
+        with _Session(eA) as s:
+            stu.ensure_week_meetings(s, "2026-W43")
+            s.commit()
+            kinds = sorted((x.kind, x.owner_dept_id or "") for x in stu.week_meetings(s, "2026-W43"))
+        check("S6 완료기준 2 — 부서 PC 는 공유회·팀장 회의 줄을 만들지 않는다(기획만 만든다 — ㉯)",
+              kinds == [("dept", "D3")], repr(kinds))
+        dp_file = paths.owner_db_path("dept-D3a")
+        check("S6 완료기준 1 — 화면을 열어 생긴 회의 줄이 **내 파일**에 담긴다(게시로 올라간다)",
+              sqlite3.connect(str(dp_file)).execute(
+                  "SELECT count(*) FROM meeting WHERE owner_dept_id='D3'").fetchone()[0] == 1
+              and not sqlite3.connect(str(paths.owner_db_path("shared"))).execute(
+                  "SELECT count(*) FROM meeting").fetchone()[0])
+        err = ""
+        try:
+            stu.require_meeting_owner("share", None)
+        except stu.StudioError as e:
+            err = str(e)
+        check("S6 완료기준 2 — 공유회 줄을 만들려 하면 **한국어로 안내한다**(누구에게 요청하나까지)",
+              "읽기만" in err and "요청" in err and "공용" in err, err[:120])
+        orm_err = ""
+        with _Session(eA) as s:
+            try:
+                s.add(m.Meeting(week_id="2026-W43", kind="share", title="몰래 만든 공유회"))
+                s.flush()
+            except Exception as e:  # noqa: BLE001 — StoreReadOnly 가 드라이버 예외로 감싸질 수 있다
+                orm_err = str(e)
+            s.rollback()
+        check("S6 — 어느 길로 와도 막힌다(ORM 마지막 그물 — 부서 파일에 공유회 줄이 생기지 않는다)",
+              "읽기만" in orm_err and not sqlite3.connect(str(dp_file)).execute(
+                  "SELECT count(*) FROM meeting WHERE kind='share'").fetchone()[0], orm_err[:120])
+        with _Session(eA) as s:            # 지시사항도 진행자(공용)가 만든다
+            dir_err = ""
+            try:
+                rn.add_directive(s, stu.week_meeting(s, "2026-W43", "dept", "D3"), "확인해주세요", "D3",
+                                 "2026-W44")
+            except rn.RunError as e:
+                dir_err = str(e)
+            s.rollback()
+        check("S6 ㉯ — 지시사항을 만드는 것은 진행자(공용)다(부서 PC 는 요청으로 안내)",
+              "읽기만" in dir_err and "공용" in dir_err, dir_err[:120])
+        with _Session(eA) as s:            # 지표 평소 범위는 **내 부서 키**에 담긴다
+            me.set_range_weeks(s, 6)
+            s.commit()
+            mine6 = me.range_weeks(s, "D3")
+            al_err = ""
+            try:
+                al.set_defaults(s, {"d_ST": "20"})
+            except al.AlertError as e:
+                al_err = str(e)
+            s.rollback()
+        check("S6 ㉰ — 지표 평소 범위는 **부서 키**로 내 파일에 담긴다",
+              mine6 == 6 and sqlite3.connect(str(dp_file)).execute(
+                  "SELECT value FROM app_setting WHERE key='metric_range_weeks:D3'").fetchone()[0] == "6",
+              repr(mine6))
+        check("S6 ㉰ — 경보 날수는 **공용 하나**다(부서 PC 는 막고 누구에게 요청하나 알려 준다)",
+              "읽기만" in al_err and "공용" in al_err, al_err[:120])
+        pub = store.publish(force=True)
+        check("S6 ㉮ — 게시는 내 PC 파일 하나다(dept-D3a)",
+              pub["ok"] and pub["published"] == ["dept-D3a"] and pub["replace_tries"] == 1, repr(pub))
+        with _Session(eA) as s:            # 1차 초안 하나 + 지난 주차에 실어 둔다(이어받기 후보가 되게)
+            s.execute(text(blk("ISS-S6-A", "a PC 가 쓴 초안").replace("'진행'", "'신규'")))
+            s.execute(text("INSERT INTO section (id, week_id, department_id, status) "
+                           "VALUES (9001,'2026-W43','D3','작성중')"))
+            s.execute(text("INSERT INTO section_block (section_id, block_id, order_no, carried_over) "
+                           "VALUES (9001,'ISS-S6-A',0,0)"))
+            s.commit()
+        with _Session(eA) as s:            # 그 초안을 자기 회의자료에 한 장으로 넣는다(장은 각자 파일에 쌓인다)
+            a_mt = stu.week_meeting(s, "2026-W43", "dept", "D3")
+            a_item = stu.add_item(s, a_mt, "ISS-S6-A")
+            s.commit()
+            a_item_id = a_item.id
+        store.publish(force=True)
+
+        # ── ③ 공용(기획) PC — 공유회·팀장 회의 줄과 지시사항을 만든다 ──
+        be("공용", "pcC")
+        seed_masters()
+        eC = engine()
+        store.fetch()
+        with _Session(eC) as s:
+            stu.ensure_week_meetings(s, "2026-W43")
+            s.commit()
+            kinds_c = sorted((x.kind, x.owner_dept_id or "") for x in stu.week_meetings(s, "2026-W43"))
+            share = stu.week_meeting(s, "2026-W43", "share")
+            dv = rn.add_directive(s, share, "밸브 재고를 확인해주세요", "D3", "2026-W44")
+            s.commit()
+            did = dv.id
+        check("S6 완료기준 1 — 부서가 올린 회의 줄이 **다른 PC 에서 보인다**(합본으로 읽는다)",
+              ("dept", "D3") in kinds_c and ("share", "") in kinds_c and ("exec", "") in kinds_c,
+              repr(kinds_c))
+        check("S6 — 기획 PC 는 부서 줄을 만들지 않는다(각 부서가 자기 줄을 만든다 — 덮지 않는다)",
+              not sqlite3.connect(str(paths.owner_db_path("shared"))).execute(
+                  "SELECT count(*) FROM meeting WHERE owner_dept_id IS NOT NULL").fetchone()[0])
+        with _Session(eC) as s:
+            al.set_defaults(s, {"d_ST": "20"})
+            s.commit()
+        store.publish(force=True)
+
+        # ── ④ 다시 자재부 a PC — 완료 보고는 **내 파일에 새 줄**로 쌓인다 ──
+        be("D3a", "pcA")
+        store.fetch()
+        eA2 = engine()
+        with _Session(eA2) as s:
+            dv = s.get(m.Directive, did)
+            rn.complete_directive(s, dv, "재고 12개 확인했습니다", "2026-W43")
+            s.commit()
+            shown = rn.directive_json(s, s.get(m.Directive, did), "2026-W43")
+            opens = rn.open_directives(s, "D3", "2026-W43")
+            dept_mt = stu.week_meeting(s, "2026-W43", "dept", "D3")
+            listed = rn.directives_for(s, dept_mt)
+            days = al.default_days(s, "ST")
+            rng = (me.range_weeks(s, "D3"), me.range_weeks(s, "D5"))
+        check("S6 완료기준 3 — 진행자가 만든 지시에 부서가 완료 보고하면 **양쪽이 합쳐** 맞게 보인다",
+              shown["status"] == "완료" and shown["done_note"] == "재고 12개 확인했습니다"
+              and not opens and len(listed) == 1 and listed[0]["status"] == "완료",
+              f"{shown['status']} / 열림 {len(opens)} / 목록 {len(listed)}")
+        check("S6 ㉯ — 완료 보고는 **내 파일의 새 줄**이고 진행자 줄은 그대로다(파일을 넘는 UPDATE 0행 방지)",
+              sqlite3.connect(str(paths.owner_db_path("dept-D3a"))).execute(
+                  "SELECT count(*) FROM directive WHERE reports_id=?", (did,)).fetchone()[0] == 1
+              and sqlite3.connect(str(paths.get_publish_dir() / "shared.db")).execute(
+                  "SELECT status FROM directive WHERE id=?", (did,)).fetchone()[0] == "열림")
+        check("S6 완료기준 4 — 경보 날수는 공용 하나로 돌고, 지표 범위는 부서마다 다르다",
+              days == 20 and rng == (6, me.RANGE_WEEKS), f"{days} / {rng}")
+        with _Session(eA2) as s:            # 되돌리기 — 보고한 부서가 **자기 줄을 지운다**(열림으로 돌아간다)
+            rn.reopen_directive(s, s.get(m.Directive, did))
+            s.commit()
+            back = rn.directive_json(s, s.get(m.Directive, did), "2026-W43")
+            rn.complete_directive(s, s.get(m.Directive, did), "재고 12개 확인했습니다", "2026-W43")
+            s.commit()
+        check("S6 ㉯ — 완료 보고 되돌리기는 **보고한 부서**가 자기 줄을 지우는 것이다(다시 보고할 수 있다)",
+              back["status"] == "열림" and not back["done_note"], repr(back["status"]))
+        store.publish(force=True)
+
+        # ── ⑤ 같은 부서의 b PC — 서로 덮지 않고, 화면에는 한 부서로 묶여 보인다 ──
+        be("D3b", "pcB")
+        seed_masters()
+        store.fetch()
+        eB = engine()
+        check("S6 ㉮ — 같은 부서의 둘째 PC 는 **다른 파일**을 쓴다(늦게 올려도 남의 입력을 덮지 않는다)",
+              store.own_name() == "dept-D3b" and store.dept_key() == "D3"
+              and store.may_write("D3") and store.owner_code() == "D3B",
+              repr((store.own_name(), store.owner_code())))
+        with _Session(eB) as s:
+            a_blk = s.get(m.Block, "ISS-S6-A")
+            mine = store.row_is_mine(s, "block", "id", "ISS-S6-A")
+            editable = wr.may_edit_block(s, a_blk)
+            row_err = ""
+            try:
+                wr.require_owner(s, a_blk, "이슈 ISS-S6-A")
+            except wr.WriteError as e:
+                row_err = str(e)
+            s.execute(text(blk("ISS-S6-B", "b PC 가 쓴 초안")))
+            me.set_range_weeks(s, 7)        # 같은 부서의 두 PC 가 같은 설정 키를 적는다(합본에서 접힌다)
+            s.commit()
+        # 리뷰 필수 1 — a PC 가 쓴 **신규** 블록을 받아온 뒤 화면을 열면 이어받기가 그 줄을 고치려 든다.
+        # 내 파일에 없는 줄이라 0행이 되어 화면 전체가 StaleDataError 로 죽던 자리다.
+        opened = ""
+        try:
+            with _Session(eB) as s:
+                stu.ensure_week_meetings(s, "2026-W44")
+                s.commit()
+        except Exception as e:  # noqa: BLE001 — StaleDataError·StoreReadOnly 를 다 잡는다
+            opened = f"{type(e).__name__}: {e}"
+        check("S6 완료기준 5 — 남의 PC 가 쓴 블록을 받아온 뒤에도 **화면이 열린다**(이어받기가 남의 줄을 안 건드린다)",
+              not opened and sqlite3.connect(str(paths.owner_db_path("dept-D3b"))).execute(
+                  "SELECT count(*) FROM section_block WHERE block_id='ISS-S6-A'").fetchone()[0] == 0,
+              opened[:160])
+        with _Session(eB) as s:            # 리뷰 필수 2 — 받아온 뒤에는 회의 줄을 **또 만들지 않는다**
+            stu.ensure_week_meetings(s, "2026-W43")
+            s.commit()
+            w43 = [(x.kind, x.owner_dept_id or "") for x in stu.week_meetings(s, "2026-W43")]
+        check("S6 완료기준 1 — 같은 부서 둘째 PC 는 그 주 회의 줄을 **또 만들지 않는다**(받아온 줄을 본다)",
+              w43.count(("dept", "D3")) == 1
+              and not sqlite3.connect(str(paths.owner_db_path("dept-D3b"))).execute(
+                  "SELECT count(*) FROM meeting WHERE week_id='2026-W43'").fetchone()[0], repr(w43))
+        # 리뷰 필수 2-b — **아직 받지 않은** 주차: a PC 가 방금 만들어 올린 줄을 b PC 가 모르는 상태에서
+        # 화면을 연다. 만들기 직전에 한 번 받아오므로 둘째 줄이 생기지 않아야 한다.
+        be("D3a", "pcA")
+        eA6 = engine()
+        with _Session(eA6) as s:
+            stu.ensure_week_meetings(s, "2026-W45")
+            s.commit()
+        store.publish(force=True)
+        be("D3b", "pcB")                    # 받아오지 않은 채 그 주 화면을 연다
+        eB2 = engine()
+        with _Session(eB2) as s:
+            stu.ensure_week_meetings(s, "2026-W45")
+            s.commit()
+            w45 = [(x.kind, x.owner_dept_id or "") for x in stu.week_meetings(s, "2026-W45")]
+        check("S6 완료기준 1 — 아직 받지 않은 주차도 **만들기 직전에 받아와** 회의 줄이 하나다",
+              w45.count(("dept", "D3")) == 1
+              and not sqlite3.connect(str(paths.owner_db_path("dept-D3b"))).execute(
+                  "SELECT count(*) FROM meeting WHERE week_id='2026-W45'").fetchone()[0], repr(w45))
+        # 받아오지 못할 때(게시 폴더가 안 보인다 = NAS 끊김)는 **그냥 만든다** — 「끊겨도 자기 일은 계속」이
+        # 결정 ⑩ 의 핵심이다(S3). 그래서 생길 수 있는 중복 줄은 자료를 잃지 않는다(양쪽 파일에 다 남는다).
+        os.environ["MEETING_DATA_PATH"] = str(tmp / "없는나스")
+        paths.invalidate_cache()
+        eB3 = engine()
+        with _Session(eB3) as s:
+            stu.ensure_week_meetings(s, "2026-W46")
+            s.commit()
+            w46 = [(x.kind, x.owner_dept_id or "") for x in stu.week_meetings(s, "2026-W46")]
+        got_off = store.fetch_status()
+        os.environ["MEETING_DATA_PATH"] = str(nas)
+        paths.invalidate_cache()
+        check("S6 — 받아오지 못해도(NAS 끊김) 그 주 자기 회의 줄은 만든다(끊겨도 자기 일은 계속한다)",
+              w46.count(("dept", "D3")) == 1 and got_off["mode"] == "split", repr(w46))
+        with _Session(eB) as s:            # 리뷰 필수 3 — 남의 PC 가 만든 **장**은 고치지도 지우지도 못한다
+            b_mt = stu.week_meeting(s, "2026-W43", "dept", "D3")
+            # 받아온 장은 **합본 밴드**가 더해진 id 로 보인다(양쪽 표 — S5) → 블록으로 찾는다
+            a_it = next((x for x in stu.items(s, b_mt) if x.block_id == "ISS-S6-A"), None)
+            a_seen_id = a_it.id if a_it is not None else None
+            item_errs = []
+            for fn in (lambda: stu.update_item(s, a_it, "line", "남의 장을 고친다"),
+                       lambda: stu.remove_item(s, a_it),
+                       lambda: stu.reorder(s, b_mt, [a_it.id])):
+                try:
+                    fn()
+                except stu.StudioError as e:
+                    item_errs.append(str(e))
+                s.rollback()
+            fin_err = ""
+            try:
+                rn.require_meeting_row(s, stu.week_meeting(s, "2026-W43", "share"), "종료")
+            except rn.RunError as e:
+                fin_err = str(e)
+        check("S6 완료기준 5 — 남의 PC 가 만든 **장**을 고치기·빼기·순서 바꾸기가 모두 한국어로 막힌다",
+              a_seen_id is not None and a_seen_id != a_item_id       # 합본 밴드가 더해진 남의 줄이다
+              and len(item_errs) == 3 and all("다른 PC" in x for x in item_errs),
+              repr(item_errs)[:200])
+        check("S6 — 공유회 회의 줄은 부서 PC 가 닫지 못한다(진행 화면의 종료도 요청으로 안내)",
+              "읽기만" in fin_err and "공용" in fin_err, fin_err[:140])
+        check("S6 완료기준 5 — 같은 부서라도 **남의 PC 가 만든 줄**은 고치지 못하고 어디서 고치는지 알려 준다",
+              not mine and not editable and "다른 PC" in row_err and "D3 부서" in row_err, row_err[:140])
+        with _Session(eB) as s:            # 같은 부서면 남의 PC 가 쓴 보고도 되돌린다 — **지우지 않고 한 줄 더 쌓는다**
+            rn.reopen_directive(s, s.get(m.Directive, did))
+            s.commit()
+            undone = rn.directive_json(s, s.get(m.Directive, did), "2026-W43")
+            kept = [(x.status, x.done_note) for x in rn.reports(s, s.get(m.Directive, did))]
+            s.rollback()
+        check("S6 ㉯ — 되돌리기는 **지우지 않고 「열림」 줄을 쌓는다**(보고 이력이 남고 상태는 마지막 줄)",
+              undone["status"] == "열림" and kept[-1][0] == "열림" and len(kept) >= 3
+              and ("완료", "재고 12개 확인했습니다") in kept, repr(kept))
+        store.publish(force=True)
+        be("공용", "pcC")
+        store.fetch()
+        eC2 = engine()
+        with _Session(eC2) as s:
+            pair = sorted((b.id, wr.current_dept(s, b)) for b in s.scalars(
+                select(m.Block).where(m.Block.id.in_(("ISS-S6-A", "ISS-S6-B")))))
+            one_dept = {d for _, d in pair}
+            done_err = ""           # 부서가 보고를 쌓아 둔 지시를 진행자가 완료로 바꾸려 하면
+            try:
+                rn.complete_directive(s, s.get(m.Directive, did), "진행자가 적는다", "2026-W43")
+            except rn.RunError as e:
+                done_err = str(e)
+            s.rollback()
+        check("S6 ㉯ — 보고 줄이 쌓인 뒤에는 진행자가 지시 줄을 고쳐도 소용없으므로 **막고 안내한다**",
+              "읽기만" in done_err and "D3 부서" in done_err, done_err[:140])
+        check("S6 완료기준 5 — 두 PC 의 입력이 다 남고 화면에는 **한 부서로 묶여** 보인다",
+              [x for x, _ in pair] == ["ISS-S6-A", "ISS-S6-B"] and one_dept == {"D3"}, repr(pair))
+        rep = store.fetch(force=True)
+        check("S6 — 같은 부서 두 PC 가 같은 설정 키를 적으면 설계대로 접힌다(겹침 경고가 아니다)",
+              rep["folded"] >= 1 and not rep["dropped"], f"접힘 {rep['folded']} / 가려짐 {rep['dropped']}")
+
+        # ── ⑥ 소유자 파일이 12개를 넘어도 ATTACH 한도(10)에 걸리지 않는다 ──
+        src = paths.get_publish_dir() / "dept-D3a.db"
+        names = [f"dept-D{n}{s_}" for n in (4, 5, 6, 7, 8) for s_ in "abc"]      # 15개 더
+        for i, n in enumerate(names):
+            q = paths.get_publish_dir() / f"{n}.db"
+            shutil.copyfile(src, q)
+            con = sqlite3.connect(str(q))
+            try:
+                con.executescript(
+                    "DELETE FROM block; DELETE FROM meeting; DELETE FROM app_setting; DELETE FROM directive;"
+                    "DELETE FROM section; DELETE FROM section_block; DELETE FROM block_history;"
+                    "DELETE FROM report_item; DELETE FROM report_item_block;"
+                    + blk(f"ISS-S6-X{i}", f"{n} 이슈", "D5"))
+                con.commit()
+            finally:
+                con.close()
+        many = store.fetch()
+        eM = engine()
+        with eM.connect() as cn:
+            n_blk = cn.execute(text("SELECT count(*) FROM block WHERE id LIKE 'ISS-S6-X%'")).scalar()
+            att = [r[1] for r in cn.exec_driver_sql("PRAGMA database_list").fetchall()
+                   if r[1] not in ("main", "temp")]
+        check("S6 완료기준 6 — 소유자 파일이 12개 이상이어도 붙이는 것은 3개다(ATTACH 한도 10 안)",
+              many["sources"] >= 12 and len(store.read_attachments()) == 3 and len(att) == 3
+              and not many["dropped"], f"{many['sources']}개 / 붙임 {att} / 가려짐 {many['dropped']}")
+        check("S6 — 파일이 늘어도 남의 판이 다 보인다(합본이 읽기를 흡수한다)",
+              n_blk == len(names), f"{n_blk}/{len(names)}")
+
+        # ── ⑦ 게시 재시도 — 받아오기가 읽는 중이면 Windows 는 덮어쓰지 못한다(S5 인계) ──
+        def pair(n):
+            a, b = tmp / f"re{n}.src", tmp / f"re{n}.dst"
+            a.write_text("새 판", encoding="utf-8")
+            b.write_text("옛 판", encoding="utf-8")
+            return a, b
+
+        src1, dst1 = pair(1)
+        fh = open(dst1, "rb")                   # noqa: SIM115 — 남의 PC 의 받아오기가 읽는 중인 모양
+        blocked_replace = ""
+        try:
+            store.replace_retry(src1, dst1, tries=2, wait_ms=10)
+        except OSError as e:
+            blocked_replace = type(e).__name__
+        finally:
+            fh.close()
+        check("S6 — 끝까지 못 덮으면 **사유를 올려** 다음 주기로 미룬다(로컬 자료는 그대로 남는다)",
+              blocked_replace == "PermissionError" and src1.exists()
+              and dst1.read_text(encoding="utf-8") == "옛 판",
+              f"{blocked_replace} / 원본 {src1.exists()}")
+        src2, dst2 = pair(2)
+        fh2 = open(dst2, "rb")                  # noqa: SIM115
+        threading.Timer(0.3, fh2.close).start()                     # 받아오기의 복사가 끝나는 순간
+        tries = store.replace_retry(src2, dst2, tries=30, wait_ms=100)
+        check("S6 완료기준 7 — 받아오기와 겹쳐도 게시가 **재시도로 통과한다**(몇백 ms 뒤에 풀린다)",
+              not src2.exists() and dst2.read_text(encoding="utf-8") == "새 판" and tries >= 2,
+              f"{tries}번째에 성공")
+    finally:
+        for e in engines:
+            e.dispose()
+        for k, v in had.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        paths.invalidate_cache()
+
+
 def t_llm_c(c) -> None:
     t_llm()
 
@@ -4489,7 +4931,7 @@ def t_llm_c(c) -> None:
 GROUPS = (t_masters_api, t_hub, t_llm_c, t_write_flow, t_carry, t_photos, t_metrics, t_meeting, t_export,
           t_knowledge, t_save_and_extract,          # 블록 ID 를 새로 쓰므로 뒤쪽에
           t_unregistered, t_dashboard_report, t_settings, t_central, t_m9, t_m10, t_m11, t_m12, t_m13, t_f16_f21, t_events, t_storage, t_nas, t_free, t_free_link, t_free_scope, t_free_merge, t_free_adopt, t_edit_lock, t_free_ppt,
-          t_store, t_publish, t_s4, t_s5)   # M17 S2·S3·S4·S5 — 임시 폴더에 제 파일을 만들어 쓰므로 맨 뒤에
+          t_store, t_publish, t_s4, t_s5, t_s6)   # M17 S2·S3·S4·S5·S6 — 임시 폴더에 제 파일을 만들어 쓰므로 맨 뒤에
 
 
 def main() -> int:

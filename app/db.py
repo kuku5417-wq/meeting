@@ -126,6 +126,7 @@ _LATER_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("metric_value", "human", "BOOLEAN NOT NULL DEFAULT 0"),           # F16 사람 값(블록 없이 넣어도 AI 가 덮지 않게)
     ("report_item", "table_id", "INTEGER REFERENCES metric_table(id)"),  # 2026-10-29 기간 표 단독 장
     ("closure", "created_at", "DATETIME"),       # 2026-11-30 결정 ⑩-a — 파일을 넘어 줄 순서를 매긴다(M17 S4)
+    ("directive", "reports_id", "INTEGER REFERENCES directive(id)"),   # 2026-11-30 결정 ⑩-b ㉯ — 완료 보고는 새 줄(M17 S6)
 )
 
 

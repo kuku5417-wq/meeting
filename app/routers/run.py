@@ -155,8 +155,12 @@ async def api_directive_done(did: int, request: Request, s: Session = Depends(ge
 @router.post("/api/directives/{did}/reopen")
 def api_directive_reopen(did: int, s: Session = Depends(get_session)):
     dv = _directive(s, did)
-    rn.reopen_directive(s, dv)
-    s.commit()
+    try:
+        rn.reopen_directive(s, dv)      # S6 — 완료 보고가 남의 파일 줄이면 어디서 되돌리는지 알려 준다
+        s.commit()
+    except w.WriteError as e:
+        s.rollback()
+        return JSONResponse({"ok": False, "err": str(e)}, status_code=400)
     return {"ok": True, "directive": rn.directive_json(s, dv, weeks.current().id)}
 
 
