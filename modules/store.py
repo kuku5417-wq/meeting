@@ -40,8 +40,10 @@ main  = store/_main.db   빈 닻 파일 — 표가 없다(ATTACH 를 걸기 위�
 로컬에서 쓴 **내 소유자 파일 하나**를 게시 폴더(사내망이면 NAS)로 올린다.
 
 - `<이름>.db.tmp` 에 쓰고 **`os.replace`** 로 이름을 바꾼다 → NAS 에는 **완결된 판만** 존재한다.
-- 이름을 바꾸기 전에 직전 판을 `published/versions/<이름>-<시각>.db` 로 남긴다(기본 30판).
-  **게시할 때마다 쌓이므로 이것이 백업 역할**이다.
+- 이름을 바꾸기 전에 직전 판을 `published/versions/<이름>-<시각>.db` 로 남긴다.
+  **게시할 때마다 쌓이므로 이것이 백업 역할**이다. 남기는 규칙은 개수가 아니라 **간격**이다
+  (2026-11-30 사용자 결정) — **같은 시간대는 한 판 · 같은 날은 하루치 한 판**
+  (`versions_keep_drop`, 기본 24시간 + 30일). 게시할 때 함께 정리한다.
 - 끊김·권한 실패에 **죽지 않는다** — 로컬 파일은 그대로 두고 사유만 적어 두고 다음 기회에 다시 올린다.
 - **남의 파일은 올리지 않는다** — 부서 PC 는 `shared.db` 를 게시하지 않는다(공용 PC 의 판을 덮을 수 있다).
 - 올릴 때가 됐는지는 **로컬 파일의 mtime** 으로 본다 — 실패하면 기록하지 않으므로 저절로 다시 대상이 된다.
@@ -810,7 +812,7 @@ def _version_name(name: str, when: datetime) -> str:
     return f"{name}-{when:%Y%m%d-%H%M%S}.db"
 
 
-def _keep_version(dst: Path, name: str, keep: int, when: datetime) -> Path | None:
+def _keep_version(dst: Path, name: str, on: bool, when: datetime) -> Path | None:
     """이름을 바꾸기 **전의** 판을 보관 폴더로 남긴다 — 게시마다 쌓여 백업이 된다.
 
     먼저 하드링크를 걸어 본다(같은 공유 안이면 바이트를 다시 보내지 않는다). 안 되면 복사한다.
@@ -818,7 +820,7 @@ def _keep_version(dst: Path, name: str, keep: int, when: datetime) -> Path | Non
     돌려준 경로는 **게시가 실패하면 되돌리는 데** 쓴다(아래 `publish`) — 이름 바꾸기가 실패했는데 판만 쌓이면
     재시도마다 같은 직전 판이 쌓여 **좋은 이력이 같은 사본으로 밀려난다**(2026-11-30 S3 리뷰 지적).
     """
-    if keep <= 0 or not dst.exists():
+    if not on or not dst.exists():
         return None
     vdir = pc.get_publish_versions_dir()
     stem = _version_name(name, when)[:-3]
@@ -841,24 +843,77 @@ def _keep_version(dst: Path, name: str, keep: int, when: datetime) -> Path | Non
         return None
 
 
-def prune_versions(name: str, keep: int) -> list[str]:
-    """보관 판이 `keep` 개를 넘으면 오래된 것부터 지운다(이름에 시각이 있어 이름순 = 시간순)."""
+# 판 이름에서 시각을 집는다 — `<이름>-YYYYmmdd-HHMMSS.db` (같은 초면 `_01` 이 붙는다, S3)
+_VER_RE = re.compile(r"-(\d{8})-(\d{2})\d{4}(?:_\d+)?\.db$")
+
+
+def version_slots(file_name: str) -> tuple[str, str] | None:
+    """그 판이 든 (날, 시간대). 이름 모양이 다르면 None — **모르는 파일은 지우지 않는다**."""
+    mt = _VER_RE.search(file_name)
+    return (mt.group(1), mt.group(1) + mt.group(2)) if mt else None
+
+
+def versions_keep_drop(files: list[Path], hours: int, days: int) -> tuple[list[Path], list[Path]]:
+    """남길 판과 지울 판을 가른다 — **같은 시간대는 한 판 · 같은 날은 하루치 한 판**(2026-11-30 결정).
+
+    새 것부터 보며 ① 아직 안 찬 **시간대** 대표를 `hours` 개까지 남기고 ② 그 뒤로는 아직 없는 **날**
+    대표를 `days` 개까지 남긴다. 한 시간대·한 날의 **가장 새 판**이 대표다(그 시간의 마지막 모습).
+    그래서 방금 올린 판은 늘 남고, 「어제로 되돌리기」가 되는 깊이가 날짜로 보장된다.
+
+    옛 규칙(게시 횟수로 최근 N 판)은 많이 저장하는 날엔 반나절치밖에 안 됐다.
+    판단은 **이름으로만** 한다 — 이름순 = 시간순이고(S3), 파일 시각은 복사·백업이 바꿀 수 있다.
+
+    두 가지는 알고 쓴다(2026-11-30 리뷰):
+    - 판에 적힌 시각은 **그 내용을 덮어쓴 시각**이다(판 = 덮어쓰기 직전의 내용). 그래서 「어제 판」은
+      어제 마지막 게시 **직전**의 모습이다.
+    - PC 시계가 되돌아가면 방금 만든 판이 더 늦은 이름의 판에 밀려 바로 지워질 수 있다. 한 소유자 파일은
+      한 PC 만 올리므로 가능성은 낮고, 지워지는 것은 **이력**이다(지금 판은 게시 폴더에 그대로 있다).
+    """
+    keep, drop = [], []
+    hour_seen: set[str] = set()
+    day_seen: set[str] = set()
+    for q in sorted(files, key=lambda x: x.name, reverse=True):
+        slots = version_slots(q.name)
+        if slots is None:
+            keep.append(q)                              # 모르는 모양 — 손대지 않는다
+            continue
+        day, hour = slots
+        if hour not in hour_seen and len(hour_seen) < max(0, hours):
+            hour_seen.add(hour)                         # 그 시간대의 대표
+        elif day in day_seen or len(day_seen) >= max(0, days):
+            drop.append(q)
+            continue                                    # 그 시간대도 그 날도 이미 대표가 있다
+        day_seen.add(day)                               # 남긴 판이 그 날을 대표한다
+        keep.append(q)
+    return keep, drop
+
+
+def prune_versions(name: str, hours: int | None = None, days: int | None = None) -> list[str]:
+    """간격 규칙(시간당 한 판 + 날마다 한 판)에 들지 않는 판을 지운다 — 지운 이름 목록."""
+    from app import settings as app_settings
+    hours = app_settings.PUBLISH_KEEP_HOURS if hours is None else hours
+    days = app_settings.PUBLISH_KEEP_DAYS if days is None else days
+    if hours <= 0 and days <= 0:
+        return []           # 판 보관을 끈 설정 — 새로 남기지 않을 뿐, **이미 있는 판은 지우지 않는다**
+    # 이름이 **정확히** 이 소유자의 판인 것만 본다 — `glob` 은 접두만 보므로 소유자 이름이 겹치면
+    # (`a` 와 `a-b`) 남의 판을 내 시간대 칸으로 세어 지울 수 있다(2026-11-30 리뷰 지적).
+    mine = re.compile(rf"^{re.escape(name)}-\d{{8}}-\d{{6}}(?:_\d+)?\.db$")
     try:
-        olds = sorted(pc.get_publish_versions_dir().glob(f"{name}-*.db"))
+        olds = [q for q in pc.get_publish_versions_dir().glob(f"{name}-*.db") if mine.match(q.name)]
     except OSError:
         return []
     gone = []
-    for q in olds[:-keep] if len(olds) > keep else []:
+    for q in versions_keep_drop(olds, hours, days)[1]:
         try:
             q.unlink()
             gone.append(q.name)
         except OSError:
             pass
-    return gone
+    return sorted(gone)
 
 
-def publish(force: bool = False, keep: int | None = None, when: datetime | None = None,
-            overwrite: bool = False) -> dict:
+def publish(force: bool = False, when: datetime | None = None, overwrite: bool = False,
+            hours: int | None = None, days: int | None = None) -> dict:
     """로컬 소유자 파일을 게시 폴더로 올린다 — `.tmp` 에 쓰고 `os.replace`.
 
     **예외를 올리지 않는다.** 끊김·권한 실패는 사유를 담아 돌려주고 로컬 파일은 그대로 둔다
@@ -875,7 +930,8 @@ def publish(force: bool = False, keep: int | None = None, when: datetime | None 
         out["skipped"].append("single 모드 - 게시할 소유자 파일이 없습니다")
         return out
     from app import settings as app_settings
-    keep = app_settings.PUBLISH_KEEP if keep is None else keep
+    hours = app_settings.PUBLISH_KEEP_HOURS if hours is None else hours
+    days = app_settings.PUBLISH_KEEP_DAYS if days is None else days
     overwrite = overwrite or app_settings.PUBLISH_OVERWRITE
     name, src = tgt
     when = when or datetime.now()
@@ -931,7 +987,7 @@ def publish(force: bool = False, keep: int | None = None, when: datetime | None 
             shutil.copyfile(local_tmp, dst_tmp)         # ③ 게시 폴더에 .tmp 로 올린다
             if _turn_token(turn_path(name)) != turn:    # 복사 중에 차례를 잃었으면 올리지 않는다
                 raise _PublishWait(f"{name} - 올리는 동안 쓰기 차례를 잃었습니다. 잠시 뒤 다시 올립니다")
-            ver = _keep_version(dst, name, keep, when)  # ④ 직전 판을 보관(덤 - 실패해도 계속)
+            ver = _keep_version(dst, name, hours > 0 or days > 0, when)   # ④ 직전 판 보관(덤 - 실패해도 계속)
             try:
                 os.replace(dst_tmp, dst)                # ⑤ 이름 바꾸기 = 이 순간부터 새 판
             except OSError:
@@ -942,7 +998,7 @@ def publish(force: bool = False, keep: int | None = None, when: datetime | None 
                         pass
                 raise
             dst_tmp = None
-            out["removed"] = prune_versions(name, keep)
+            out["removed"] = prune_versions(name, hours, days)   # 간격 규칙 정리는 게시할 때 함께 한다
             if ver is not None:
                 out["versions"].append(ver.name)
             at = when.isoformat(timespec="seconds")
@@ -981,14 +1037,17 @@ def publish_status() -> dict:
     tgt = own_file()
     st = read_publish_state()
     out = {"mode": mode(), "owner": owner_key() or "단독", "on": False, "name": "",
-           "dir": "", "at": "", "ago_min": None, "pending": False, "keep": 0, "versions": 0,
+           "dir": "", "at": "", "ago_min": None, "pending": False, "keep": "", "versions": 0,
            "last_error": st.get("last_error", ""), "text": "게시하지 않습니다 (단독 모드)"}
     if tgt is None:
         return out
     from app import settings as app_settings
     name, src = tgt
     rec = (st.get("files") or {}).get(name) or {}
-    out.update(on=bool(app_settings.PUBLISH), name=name, keep=int(app_settings.PUBLISH_KEEP),
+    # `keep` 은 사람이 읽는 한 줄이다 — 판은 개수가 아니라 **간격**으로 남는다(2026-11-30 결정)
+    out.update(on=bool(app_settings.PUBLISH), name=name,
+               keep=f"시간당 1판 {int(app_settings.PUBLISH_KEEP_HOURS)}시간 + 날마다 1판 "
+                    f"{int(app_settings.PUBLISH_KEEP_DAYS)}일",
                at=rec.get("at", ""), pending=is_pending(name, src, st))
     try:
         out["dir"] = str(pc.get_publish_dir())

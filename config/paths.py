@@ -208,7 +208,8 @@ def get_publish_versions_dir() -> Path:
     """게시할 때마다 쌓이는 **판** 보관 폴더 (S3) — 직전 판들이 여기 남아 백업 역할을 한다.
 
     게시는 「.tmp 에 쓰고 os.replace」이므로 NAS 에는 완결된 판만 보인다. 이름을 바꾸기 **전의**
-    판을 여기에 남겨 두고, `MEETING_PUBLISH_KEEP` 개만 지킨다(기본 30).
+    판을 여기에 남겨 두고, **간격**으로 지킨다 — 같은 시간대는 한 판 · 같은 날은 하루치 한 판
+    (`MEETING_PUBLISH_KEEP_HOURS` 기본 24 · `MEETING_PUBLISH_KEEP_DAYS` 기본 30, S4 사용자 결정).
     """
     return _ensure(get_publish_dir() / PUBLISH_VERSIONS_SUBDIR)
 

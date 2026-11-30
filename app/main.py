@@ -127,7 +127,7 @@ def _guard_and_publish(state) -> None:
         _locks.sweep()                       # 주인 없는 편집 잠금 파일 정리(S3 — 표였던 것이 파일이 됐다)
         if store.start_publisher(SessionLocal):
             st = store.publish_status()
-            _say(f"[meeting] 게시: {st['dir']}  (소유자 {st['owner']} · {st['name']}.db · 판 {st['keep']}개 보관)")
+            _say(f"[meeting] 게시: {st['dir']}  (소유자 {st['owner']} · {st['name']}.db · 판 보관 {st['keep']})")
             _say(f"[meeting] {st['text']}")
     except Exception as e:  # noqa: BLE001 — 게시는 덤이다. 못 올려도 로컬 입력은 그대로 남는다
         _say(f"[meeting] 게시를 시작하지 못했습니다: {type(e).__name__}: {e}")

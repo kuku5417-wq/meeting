@@ -56,12 +56,15 @@ def store_status() -> dict:
 
 # ── 게시(결정 ⑩, M17 S3) ─
 # 로컬에서 쓴 소유자 파일을 게시 폴더(사내망이면 NAS)로 올린다 — `.tmp` 에 쓰고 이름 바꾸기.
-# 게시할 때마다 직전 판이 쌓이므로 그것이 백업 역할을 한다(`PUBLISH_KEEP` 개만 남긴다).
+# 게시할 때마다 직전 판이 쌓이므로 그것이 백업 역할을 한다.
 PUBLISH = (cfg.value("MEETING_PUBLISH") or "on").strip().lower() not in ("off", "0", "false", "no")
-PUBLISH_KEEP = _int("MEETING_PUBLISH_KEEP", 30)                 # 몇 판을 남기나(기본 30판)
-# ⚠ 판은 **게시 횟수**로 세므로, 많이 저장하는 날에는 30판이 몇 시간치일 수 있다(2026-11-30 S3 리뷰 지적).
-#   날짜 단위 이력은 `db_guard` 의 하루 백업(DB_BACKUP_KEEP 개, split 모드에서는 로컬 store/backups)이 맡는다.
-#   「시간당 1판 + 일 1판」처럼 간격을 두고 남길지는 업무 결정이라 관제에 올렸다 — 기본값은 결정 ⑩ 그대로 30판.
+# 남기는 규칙은 **간격**이다(2026-11-30 사용자 결정) — **같은 시간대는 한 판 · 같은 날은 하루치 한 판.**
+# 최근 `PUBLISH_KEEP_HOURS` 개 시간대는 시간 단위로 남기고, 그보다 앞은 날마다 한 판씩 `PUBLISH_KEEP_DAYS`
+# 일까지 남긴다. 옛 방식(게시 횟수로 최근 30판)은 많이 저장하는 날엔 **반나절치**밖에 안 돼
+# 「어제로 되돌리기」가 되지 않아 바꿨다. 옛 키 `MEETING_PUBLISH_KEEP` 는 쓰지 않는다.
+# 날짜 단위 이력은 `db_guard` 의 하루 백업(DB_BACKUP_KEEP 개, split 모드에서는 로컬 store/backups)도 맡는다.
+PUBLISH_KEEP_HOURS = _int("MEETING_PUBLISH_KEEP_HOURS", 24)     # 시간 단위로 남기는 시간대 수(기본 24)
+PUBLISH_KEEP_DAYS = _int("MEETING_PUBLISH_KEEP_DAYS", 30)       # 그 앞은 날마다 한 판, 며칠까지(기본 30)
 # 게시 폴더에 「내가 올린 것이 아닌 판」이 있으면 덮지 않는다(S4) — 사람이 입력을 합친 뒤 한 번 켜서 올린다.
 # 켜 두고 쓰면 같은 부서의 다른 PC 가 올린 판을 덮으므로 **쓰고 나면 다시 끈다**(직전 판은 versions 에 남는다).
 PUBLISH_OVERWRITE = (cfg.value("MEETING_PUBLISH_OVERWRITE") or "off").strip().lower() in ("on", "1", "true", "yes")

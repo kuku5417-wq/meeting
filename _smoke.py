@@ -3601,8 +3601,12 @@ def t_store(c) -> None:
 
 def t_publish(c) -> None:
     """결정 ⑩ M17 S3 — 게시(로컬 → 게시 폴더, `.tmp` → 이름 바꾸기 · 판 보관 · 끊김 내성)와
-    `db_guard` 가 **진짜 소유자 파일**을 보는지(S2 인계: 빈 닻 파일을 보면 「무결성 ok」가 거짓 안심이다)."""
+    `db_guard` 가 **진짜 소유자 파일**을 보는지(S2 인계: 빈 닻 파일을 보면 「무결성 ok」가 거짓 안심이다).
+
+    판 보관 간격(시간당 한 판 + 날마다 한 판)은 S4 에서 사용자 결정으로 바뀌었다 — 여기서 함께 본다."""
     import sqlite3
+    from datetime import datetime as _dt
+    from datetime import timedelta as _td
     import tempfile as _tf
     from datetime import date as _date
 
@@ -3661,14 +3665,53 @@ def t_publish(c) -> None:
             os.utime(src, (src.stat().st_atime, src.stat().st_mtime + 60 * n))   # 다시 저장한 것처럼
         vdir = paths.get_publish_versions_dir()
         bump(1)
-        r3 = store.publish(keep=2)
+        r3 = store.publish()
         check("S3 — 게시할 때마다 직전 판이 쌓인다(판 보관 = 백업)",
               r3["ok"] and len(list(vdir.glob(f"{name}-*.db"))) == 1, repr([q.name for q in vdir.glob('*')]))
-        for i in range(2, 6):
-            bump(i)
-            store.publish(keep=2)
+        # 판 보관은 개수가 아니라 **간격**이다(2026-11-30 사용자 결정) — 같은 시간대는 한 판, 같은 날은 한 판.
+        # 올린 시각은 `when` 으로 준다(판 이름이 그것으로 정해진다).
+        base = _dt(2026, 12, 25, 9, 0, 0)   # 오늘(11/30)보다 뒤 — 앞서 올린 판과 섞이지 않게
+        for i in range(1, 5):                       # 같은 시간대(09시)에 네 번 더 올린다
+            bump(10 + i)
+            store.publish(when=base + _td(minutes=7 * i))
+        same_hour = sorted(q.name for q in vdir.glob(f"{name}-20261225-09*.db"))
+        check("S4 — 같은 시간에 여러 번 게시해도 그 시간대 판은 하나만 남는다(그 시간의 마지막 모습)",
+              len(same_hour) == 1 and same_hour[0].endswith("-20261225-092800.db"), repr(same_hour))
+        for h in (10, 11, 12):                      # 시간대를 넘기며 올린다
+            bump(20 + h)
+            store.publish(when=base.replace(hour=h))
+        hourly = sorted(q.name for q in vdir.glob(f"{name}-20261225-*.db"))
+        check("S4 — 시간대마다 한 판은 남는다(최근 시간대부터)", len(hourly) == 4, repr(hourly))
+        bump(60)                                    # 시간대 둘만 남기면 그 앞은 날마다 한 판
+        store.publish(when=base.replace(day=26, hour=9), hours=2, days=30)
         left = sorted(q.name for q in vdir.glob(f"{name}-*.db"))
-        check("S3 — 판은 설정 개수만 남는다(오래된 것부터 지운다)", len(left) == 2, repr(left))
+        stamps = [x[-18:-3] for x in left]              # 이름 끝 「YYYYmmdd-HHMMSS」
+        check("S4 — 시간대 수를 넘기면 그 앞은 날마다 한 판만 남는다(최근 시간대 둘 + 앞선 날 하나씩)",
+              stamps[-2:] == ["20261225-120000", "20261226-090000"]
+              and len({x[:8] for x in stamps}) == len(stamps) == 3, repr(left))
+        bump(70)                                    # 날 수까지 넘기면 오래된 날이 빠진다
+        store.publish(when=_dt(2026, 12, 27, 9, 0, 0), hours=1, days=1)
+        left2 = sorted(q.name for q in vdir.glob(f"{name}-*.db"))
+        check("S4 — 날 수를 넘기면 오래된 날 판이 빠진다", len(left2) == 1 and "20261227" in left2[0], repr(left2))
+        keep_odd = vdir / "사람이둔파일.db"
+        other = vdir / f"{name}-다른소유자-20261225-100000.db"     # 접두가 겹치는 남의 판
+        keep_odd.write_bytes(b"x")
+        other.write_bytes(b"x")
+        store.prune_versions(name, 1, 1)
+        check("S4 — 이름 모양을 모르는 파일과 접두가 겹치는 남의 판은 판 정리가 손대지 않는다",
+              keep_odd.exists() and other.exists())
+        keep_odd.unlink()
+        other.unlink()
+        before_all = sorted(q.name for q in vdir.glob(f"{name}-*.db"))
+        check("S4 — 판 보관을 끄면(0+0) 새로 남기지 않을 뿐 **이미 있는 판은 지우지 않는다**",
+              store.prune_versions(name, 0, 0) == []
+              and sorted(q.name for q in vdir.glob(f"{name}-*.db")) == before_all, repr(before_all))
+        yr = [Path(f"{name}-20261231-230000.db"), Path(f"{name}-20270101-000000.db"),
+              Path(f"{name}-20270101-005900.db")]
+        keeps, drops = store.versions_keep_drop(yr, 2, 1)
+        check("S4 — 해가 바뀌어도 시간대·날 구분이 맞다(이름순 = 시간순)",
+              [q.name for q in keeps] == [yr[2].name, yr[0].name] and [q.name for q in drops] == [yr[1].name],
+              f"{[q.name for q in keeps]} / {[q.name for q in drops]}")
         check("S3 — 판 보관 폴더에도 반쯤 쓴 파일이 없다", not list(vdir.glob("*.tmp")))
 
         # ── ④ 끊김 — 죽지 않고 로컬에 남는다 ──
