@@ -160,7 +160,12 @@ def store_dir_choice() -> tuple[Path, str]:
     """
     ov = os.environ.get("MEETING_STORE_PATH") or cfg.secret("MEETING_STORE_PATH")
     if ov:
-        return _expand(ov), "MEETING_STORE_PATH"
+        p = _expand(ov)
+        if not is_network_path(p):
+            return p, "MEETING_STORE_PATH"
+        # 못 박은 값이라도 네트워크 경로면 따르지 않는다 — 따르면 모든 PC 가 같은 .db 를 직접 열게 된다
+        print(f"[meeting] 주의: MEETING_STORE_PATH 가 네트워크 경로({p})라 쓰지 않습니다 "
+              "- 소유자별 DB 는 로컬에만 둡니다", flush=True)
     d = data_dir_choice()[0]
     if not is_network_path(d):
         return d / STORE_SUBDIR, "데이터 폴더 안 store/"

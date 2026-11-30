@@ -3387,6 +3387,12 @@ def t_store(c) -> None:
             odd = str(e)
         check("S2 — 표 이름을 집지 못한 쓰기 문장은 가드를 비껴가지 못한다(닫고 알린다)",
               "쓰기 문장" in odd and store.prepare_statement("SELECT 1") == "SELECT 1", odd[:100])
+        reads = ("SELECT * FROM block WHERE title = 'UPDATE 예정'",
+                 "WITH x AS (SELECT 1) SELECT * FROM x",
+                 "SELECT * FROM block ORDER BY id")
+        check("S2 — 읽기 문장은 그 그물에 걸리지 않는다(본문에 UPDATE 라는 말이 있어도)",
+              not any(store.looks_like_write(q) for q in reads)
+              and all(store.prepare_statement(q) == q for q in reads))
 
         # ── ⑤ 수식 없는 기존 쿼리가 그대로 돈다 (읽기는 합침 뷰, 쓰기는 소유자 파일) ──
         eng = appdb._make_engine(f"sqlite:///{paths.db_path().as_posix()}")
@@ -3506,6 +3512,11 @@ def t_store(c) -> None:
         paths.invalidate_cache()
         check("S2 — MEETING_STORE_PATH 로 쓰는 폴더를 못 박을 수 있다",
               paths.store_dir_choice()[0] == tmp / "강제")
+        os.environ["MEETING_STORE_PATH"] = "\\\\nas01\\공유\\store"   # 못 박은 값이라도 NAS 면 따르지 않는다
+        paths.invalidate_cache()
+        sd2, how2 = paths.store_dir_choice()
+        check("S2 — MEETING_STORE_PATH 가 네트워크 경로면 따르지 않고 로컬로 간다",
+              not paths.is_network_path(sd2) and "MEETING_STORE_PATH" not in how2, f"{sd2} / {how2}")
         os.environ.pop("MEETING_STORE_PATH", None)
 
         # ── ⑩ import 순서에 걸리지 않는다(app.models 를 app.db 보다 먼저 불러도 뜬다) ──

@@ -253,7 +253,10 @@ def view_sql() -> list[str]:
 _WRITE_RE = re.compile(
     r'^(\s*(?:INSERT(?:\s+OR\s+[A-Za-z]+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+[A-Za-z]+)?|DELETE\s+FROM))'
     r'\s+(")?([A-Za-z_][A-Za-z_0-9]*)(")?(?=[\s(]|$)', re.IGNORECASE)
-# 느슨한 판정 — 「쓰는 문장인데 표 이름을 못 집었다」를 알아채려고 쓴다(CTE·주석·백틱 같은 모양).
+# 느슨한 판정 — 「쓰는 문장인데 표 이름을 못 집었다」를 알아채려고 쓴다(CTE·주석 같은 모양).
+# **문장 머리만** 본다 — 본문 아무 데나 찾으면 `SELECT … FOR UPDATE` 같은 읽기 문장을 잘못 막는다.
+_LOOSE_HEAD_RE = re.compile(r'^\s*(?:/\*.*?\*/\s*|--[^\n]*\n\s*)*(INSERT|REPLACE|UPDATE|DELETE|WITH)\b',
+                            re.IGNORECASE | re.DOTALL)
 _LOOSE_WRITE_RE = re.compile(r'\b(?:INSERT\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM)\b', re.IGNORECASE)
 
 FOREIGN_WRITES: dict[str, int] = {}     # 남의 소유 표에 쓴 횟수 — S4(쓰기 차례)가 쓸 실측 목록
@@ -266,8 +269,12 @@ def written_table(sql: str):
 
 def looks_like_write(sql: str) -> bool:
     """표 이름을 집지 못했어도 쓰는 문장처럼 보이는가 — 가드를 비껴가는 모양을 잡는 그물."""
-    head = sql.lstrip()[:400]
-    return bool(_LOOSE_WRITE_RE.search(head))
+    mt = _LOOSE_HEAD_RE.match(sql)
+    if mt is None:
+        return False                                    # SELECT … 로 시작하면 읽기다
+    if mt.group(1).upper() != "WITH":
+        return True
+    return bool(_LOOSE_WRITE_RE.search(sql[:400]))      # `WITH … INSERT` 처럼 CTE 뒤에 쓰기가 오는 모양
 
 
 def route_write(sql: str) -> str:
