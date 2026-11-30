@@ -103,6 +103,11 @@
     <div class="row"><span class="small muted">게시</span><strong>{{ publish.text }}</strong>
       {% if publish.pending %}<span class="small muted">{{ publish.dir }}</span>{% endif %}
       <span class="small muted">받아옴</span><strong>{{ publish.fetch.text }}</strong></div>
+    {% if dup_meetings %}
+    <div class="flash bad" role="alert"><b>같은 회의 줄이 둘 이상입니다.</b>
+      {{ dup_meetings|join(' · ') }} — 같은 부서의 두 PC 가 그 주 화면을 거의 같은 순간에 처음 열면 생깁니다.
+      자료는 그대로 있지만 둘째 PC 의 제출이 공유회에서 「미제출」로 보일 수 있으니 기획에 알려주세요.</div>
+    {% endif %}
   </section>
 
   <section class="panel" id="alerts" aria-labelledby="alH">

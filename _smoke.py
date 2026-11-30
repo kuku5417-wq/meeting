@@ -5172,6 +5172,253 @@ def t_s7(c) -> None:
         store.forget_cache()
 
 
+def t_s8(c) -> None:
+    """결정 ⑩ M17 S8 — S6·S7 이 보고만 하고 넘긴 **잔불 다섯**의 회귀 검사.
+
+    자료를 잃는 것은 없었고, 셋은 화면이 한국어 안내 대신 500 이 되거나 조용히 넘어가던 것이다.
+    ① 옛 화면의 `get_meeting()` 이 공유회 줄을 무조건 만들던 것 ② `StoreReadOnly` 처리기가 없어 500 이던 것
+    ③ 사진 연결 떼기가 남의 줄을 조용히 0행으로 넘기던 것 ④ 외부 자료 붙이기가 새 ID 를 못 집던 것
+    ⑤ 같은 회의 줄이 둘 생겼을 때 아무도 모르던 것.
+    """
+    import shutil
+    import sqlite3
+    import tempfile as _tf
+    from datetime import date as _date
+
+    from sqlalchemy import text
+    from sqlalchemy.orm import Session as _Session
+
+    import config.paths as paths
+    from app import db as appdb
+    from app import models as m
+    from app.services import importer as imp
+    from app.services import meeting as mtg
+    from app.services import photos as ph
+    from app.services import studio as stu
+    from app.services import writing as wr
+    from modules import store
+
+    # ── ④ 외부 자료 붙이기 — ID 에 소유자 코드가 들어간 꼴도 집는다(S4·S6) ──
+    found = imp._ID_RE.findall(
+        "지난주 ISS-2026-0142 와 ISS-2026-D3A-0007, PRB-2026-D5-0012 를 함께 봤습니다")
+    check("S8 잔불 4 — 외부 자료 붙이기가 **소유자 코드가 든 ID** 도 집는다(옛 ID 도 그대로)",
+          found == ["ISS-2026-0142", "ISS-2026-D3A-0007", "PRB-2026-D5-0012"], repr(found))
+
+    # ── ② StoreReadOnly 처리기 — 500 이 아니라 한국어 안내(막는 것은 그대로) ──
+    import asyncio
+
+    from starlette.requests import Request as _Req
+
+    from app.main import app as _app
+    h = _app.exception_handlers.get(store.StoreReadOnly)
+    msg = store.readonly_reason("D5", "이슈 ISS-2026-0001")
+    api = asyncio.run(h(_Req({"type": "http", "path": "/api/x", "method": "POST", "headers": []}),
+                        store.StoreReadOnly(msg))) if h else None
+    page = asyncio.run(h(_Req({"type": "http", "path": "/issues", "method": "POST", "headers": []}),
+                         store.StoreReadOnly(msg))) if h else None
+    import json as _json
+    keys = sorted(_json.loads(api.body).keys()) if api is not None else []
+    check("S8 잔불 2 — 남의 파일에 쓰려 한 요청은 **403 + 한국어 안내**다(처리기가 없어 500 이던 것)",
+          api is not None and api.status_code == 403 and page.status_code == 403
+          and "요청" in msg and b"\xec\x9d\xbd" in page.body,   # 「읽기만」의 첫 글자
+          f"{getattr(api, 'status_code', None)} / {msg[:40]}")
+    check("S8 잔불 2 — 화면 스크립트가 보는 **세 키 모두**에 안내가 담긴다(「HTTP 403」만 보이지 않게)",
+          keys == ["detail", "err", "error", "ok"] and _json.loads(api.body)["detail"] == msg, repr(keys))
+
+    had = {k: os.environ.get(k) for k in ("MEETING_OWNER", "MEETING_DEPT", "MEETING_DATA_PATH",
+                                          "MEETING_STORE_PATH")}
+    tmp = Path(_tf.mkdtemp(prefix="meeting_s8_"))
+    engines = []
+    try:
+        os.environ.pop("MEETING_OWNER", None)
+        os.environ.pop("MEETING_DEPT", None)
+        os.environ["MEETING_DATA_PATH"] = str(tmp / "data")
+        os.environ["MEETING_STORE_PATH"] = str(tmp / "single")
+        paths.invalidate_cache()
+        store.forget_cache()
+
+        # ── ⑤ 중복 회의 줄 감지 — single 모드에서 일부러 둘을 만들어 본다 ──
+        src = tmp / "data" / "meeting.db"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        e0 = appdb._make_engine(f"sqlite:///{src.as_posix()}")
+        engines.append(e0)
+        appdb.Base.metadata.create_all(e0)
+        with _Session(e0) as s:
+            s.add_all([m.Department(id="D3", name="자재부", code="MAT", order_no=30),
+                       m.Department(id="D5", name="전장부", code="ELE", order_no=50),
+                       m.Week(id="2026-W44", start_date=_date(2026, 10, 26),
+                              end_date=_date(2026, 11, 1))])
+            s.flush()
+            s.add_all([m.Meeting(week_id="2026-W44", kind="dept", title="자재부 자료", owner_dept_id="D3"),
+                       m.Meeting(week_id="2026-W44", kind="share", title="공유회")])
+            s.commit()
+            none_yet = stu.duplicate_meetings(s)
+            s.add(m.Meeting(week_id="2026-W44", kind="dept", title="자재부 자료(둘째 PC)",
+                            owner_dept_id="D3"))
+            s.commit()
+            dups = stu.duplicate_meetings(s)
+        check("S8 잔불 5 — 같은 (주차·갈래·부서)에 회의 줄이 둘이면 **설정 화면에 띄울 수 있게 찾아낸다**",
+              not none_yet and len(dups) == 1 and "2026-W44" in dups[0] and "D3" in dups[0]
+              and "2개" in dups[0], f"{none_yet} → {dups}")
+        with _Session(e0) as s:
+            stu.create_adhoc(s, "2026-W44", "hull", hull_id="SN2511")
+            stu.create_adhoc(s, "2026-W44", "hull", hull_id="SN2512")
+            stu.create_adhoc(s, "2026-W44", "review")
+            stu.create_adhoc(s, "2026-W44", "review")
+            s.commit()
+            still = stu.duplicate_meetings(s)
+        check("S8 잔불 5 — 한 주에 여럿이 **정상인 갈래**(호선별·리뷰)는 중복으로 세지 않는다(거짓 경고 금지)",
+              still == dups, f"{still}")
+
+        # ── ③ 사진 연결 떼기 — 내 이슈는 떼지고, 남의 부서 것은 막고 안내한다 ──
+        with _Session(e0) as s:
+            sec = m.Section(week_id="2026-W44", department_id="D3")
+            s.add(sec)
+            s.flush()
+            s.add_all([
+                m.Block(id="ISS-2026-8001", block_type="issue", title="내 이슈", status="진행",
+                        owner_department_id="D3", created_week_id="2026-W44"),
+                m.Block(id="ISS-2026-8002", block_type="issue", title="남의 부서 이슈", status="진행",
+                        owner_department_id="D5", created_week_id="2026-W44"),
+                m.Photo(id="PH-S8-1", file_path="photos/s8.jpg", sha256="s8-sha"),
+            ])
+            s.flush()
+            s.add_all([m.PhotoLink(photo_id="PH-S8-1", block_id="ISS-2026-8001"),
+                       m.PhotoLink(photo_id="PH-S8-1", block_id="ISS-2026-8002")])
+            s.commit()
+            ph.unlink(s, "PH-S8-1", "ISS-2026-8001", "main")
+            s.commit()
+            left = s.scalar(text("SELECT COUNT(*) FROM photo_link WHERE photo_id='PH-S8-1'").columns())
+        check("S8 잔불 3 — single 모드(사내 반입 1차)의 사진 연결 떼기는 **지금 동작 그대로**다",
+              left == 1 and (tmp / "data" / "meeting.db").exists(), f"남은 연결 {left}")
+
+        # ── split 모드: D3 PC 를 차려 ①·③ 을 본다 ──
+        def as_pc(owner, sub):
+            d = tmp / sub
+            d.mkdir(exist_ok=True)
+            os.environ["MEETING_OWNER"] = owner
+            os.environ["MEETING_STORE_PATH"] = str(d)
+            paths.invalidate_cache()
+            store.forget_cache()
+            store.prepare()
+            e = appdb._make_engine(f"sqlite:///{paths.db_path().as_posix()}")
+            store.install(e)
+            engines.append(e)
+            return e
+
+        def seed_shared():
+            """그 PC 의 로컬 공용 파일에 기준정보를 심는다(공용 PC 가 올린 판을 받은 모양 — t_s6 와 같다)."""
+            con = sqlite3.connect(str(paths.owner_db_path("shared")))
+            try:
+                con.executescript(
+                    "INSERT OR IGNORE INTO department (id,name,code,order_no) VALUES ('D3','자재부','MAT',30);"
+                    "INSERT OR IGNORE INTO department (id,name,code,order_no) VALUES ('D5','전장부','ELE',50);"
+                    "INSERT OR IGNORE INTO week (id,start_date,end_date) "
+                    "VALUES ('2026-W45','2026-11-02','2026-11-08');")
+                con.commit()
+            finally:
+                con.close()
+
+        e3 = as_pc("D3", "pc-D3")
+        seed_shared()
+        with _Session(e3) as s:
+            old_err = ""
+            try:
+                mtg.get_meeting(s, "2026-W45")       # 옛 화면 경로
+            except stu.StudioError as ex:
+                old_err = str(ex)
+            s.rollback()
+            made = sqlite3.connect(str(paths.owner_db_path("dept-D3"))).execute(
+                "SELECT COUNT(*) FROM meeting WHERE kind='share'").fetchone()[0]
+        check("S8 잔불 1 — 옛 화면도 공유회 줄을 몰래 만들지 않는다(500 이 아니라 **한국어 안내**, ㉯)",
+              "읽기만" in old_err and "공용" in old_err and not made, f"{old_err[:90]} / {made}개")
+        with _Session(e3) as s:
+            s.add_all([
+                m.Block(id="ISS-2026-8101", block_type="issue", title="내 이슈", status="진행",
+                        owner_department_id="D3", created_week_id="2026-W45"),
+                m.Block(id="ISS-2026-8102", block_type="issue", title="남의 부서 이슈", status="진행",
+                        owner_department_id="D5", created_week_id="2026-W45"),
+                m.Photo(id="PH-S8-2", file_path="photos/s8b.jpg", sha256="s8-sha-2"),
+            ])
+            s.flush()
+            s.add_all([m.PhotoLink(photo_id="PH-S8-2", block_id="ISS-2026-8101"),
+                       m.PhotoLink(photo_id="PH-S8-2", block_id="ISS-2026-8102")])
+            s.commit()
+            unlink_err = ""
+            try:
+                ph.unlink(s, "PH-S8-2", "ISS-2026-8102", "main")   # 남의 부서 이슈의 연결
+                s.commit()
+            except wr.WriteError as ex:
+                unlink_err = str(ex)
+                s.rollback()
+            kept = s.scalar(text("SELECT COUNT(*) FROM photo_link WHERE photo_id='PH-S8-2'").columns())
+        check("S8 잔불 3 — 남의 부서 사진 연결은 **조용히 0행이 되지 않고** 요청으로 안내한다",
+              "읽기만" in unlink_err and "요청" in unlink_err and kept == 2,
+              f"{unlink_err[:80]} / 남은 연결 {kept}")
+        with _Session(e3) as s:
+            link_err = ""
+            try:                        # 남의 이슈에 **붙이는** 자리에서 미리 막는다(떼지 못하는 연결이 생기지 않게)
+                ph.link(s, s.get(m.Photo, "PH-S8-2"), s.get(m.Block, "ISS-2026-8102"), "before")
+                s.commit()
+            except wr.WriteError as ex:
+                link_err = str(ex)
+                s.rollback()
+            ann_err = ""
+            try:
+                ph.save_annotation(s, s.get(m.Photo, "PH-S8-2"), s.get(m.Block, "ISS-2026-8102"),
+                                   {"shapes": [], "markers": []})
+                s.commit()
+            except wr.WriteError as ex:
+                ann_err = str(ex)
+                s.rollback()
+            n_link = s.scalar(text("SELECT COUNT(*) FROM photo_link WHERE photo_id='PH-S8-2'").columns())
+        check("S8 잔불 3 — 사진 연결·마킹은 **그 이슈가 있는 파일**에만 생긴다(붙이는 자리에서 막는다)",
+              "읽기만" in link_err and "읽기만" in ann_err and n_link == 2,
+              f"{link_err[:60]} / {ann_err[:60]} / 연결 {n_link}")
+        with _Session(e3) as s:     # 외부 자료 「붙이기」를 남의 이슈에 적용하면 조용히 넘어가지 않는다
+            job = m.ImportJob(kind="pptx", title="외부 자료.pptx", week_id="2026-W45", dept_id="D3")
+            s.add(job)
+            s.flush()
+            s.add(m.ImportPiece(job_id=job.id, no=1, kind="slide", title="남의 이슈에 붙이기",
+                                text="내용", decision="link", block_id="ISS-2026-8102",
+                                line="이번 주 한 줄"))
+            s.flush()
+            rep = imp.apply(s, job)
+            left = s.scalar(text("SELECT COUNT(*) FROM import_piece WHERE applied=0").columns())
+            s.rollback()
+        check("S8 — 외부 자료 「붙이기」가 **남의 PC 이슈**면 사유를 돌려주고 조각을 남긴다(조용히 넘기지 않는다)",
+              not rep.linked and len(rep.errors) == 1 and "읽기만" in rep.errors[0] and left == 1,
+              f"{rep.errors[:1]} / 남은 조각 {left}")
+
+        # ── 기획 PC 가 받아온 뒤 회의 줄이 한 번씩만 보인다(합본 중복 없음 — S7 리뷰가 넘긴 시험) ──
+        with _Session(e3) as s:
+            stu.ensure_week_meetings(s, "2026-W45")  # 부서 PC 가 화면을 열어 자기 회의 줄을 만든다
+            s.commit()
+        store.publish(force=True)                    # D3 PC 가 자기 파일을 올린다
+        ep = as_pc(store.SHARED, "pc-plan")
+        seed_shared()
+        with _Session(ep) as s:
+            s.add(m.Meeting(week_id="2026-W45", kind="share", title="공유회"))
+            s.commit()
+        got = store.fetch(force=True)
+        with _Session(ep) as s:
+            seen = sorted((x.kind, x.owner_dept_id or "") for x in stu.week_meetings(s, "2026-W45"))
+            warn = stu.duplicate_meetings(s)
+        check("S8 — 기획 PC 가 받아온 뒤에도 회의 줄이 **한 번씩만** 보인다(합본이 겹쳐 보이지 않는다)",
+              seen == [("dept", "D3"), ("share", "")] and not warn,
+              f"{seen} / 경고 {warn} / 받음 {got.get('fetched')}")
+    finally:
+        for e in engines:
+            e.dispose()
+        for k, val in had.items():
+            if val is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = val
+        paths.invalidate_cache()
+        store.forget_cache()
+
+
 def t_llm_c(c) -> None:
     t_llm()
 
@@ -5180,7 +5427,7 @@ def t_llm_c(c) -> None:
 GROUPS = (t_masters_api, t_hub, t_llm_c, t_write_flow, t_carry, t_photos, t_metrics, t_meeting, t_export,
           t_knowledge, t_save_and_extract,          # 블록 ID 를 새로 쓰므로 뒤쪽에
           t_unregistered, t_dashboard_report, t_settings, t_central, t_m9, t_m10, t_m11, t_m12, t_m13, t_f16_f21, t_events, t_storage, t_nas, t_free, t_free_link, t_free_scope, t_free_merge, t_free_adopt, t_edit_lock, t_free_ppt,
-          t_store, t_publish, t_s4, t_s5, t_s6, t_s7)   # M17 S2~S7 — 임시 폴더에 제 파일을 만들어 쓰므로 맨 뒤에
+          t_store, t_publish, t_s4, t_s5, t_s6, t_s7, t_s8)   # M17 S2~S8 — 임시 폴더에 제 파일을 만들어 쓰므로 맨 뒤에
 
 
 def main() -> int:

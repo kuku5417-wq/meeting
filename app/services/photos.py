@@ -32,6 +32,7 @@ from app import models as m
 from app import settings
 from app.services import writing as w
 from config import paths as pc
+from modules import store                 # 전환 지점 — 사진 연결·마킹도 「그 이슈가 있는 파일」에 둔다(S8)
 
 MAX_BYTES = 20 * 1024 * 1024
 FORMATS = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}
@@ -89,9 +90,25 @@ def original_path(photo: m.Photo) -> Path:
     return pc.get_data_dir() / photo.file_path
 
 
+def require_photo_owner(s: Session, block: m.Block | None, what: str) -> None:
+    """사진 연결·마킹은 **그 이슈 줄이 있는 파일**에 둔다 (S8 — 결정 ⑩-b ㉮).
+
+    사진 연결(`photo_link`)·마킹(`annotation`·`marker`)은 소유자가 하나인 부서 표인데, 파일은 **작성자 PC
+    단위**다. 그래서 「누가 붙였나」가 아니라 **그 이슈가 어느 파일에 있나**로 정해야 한다. 그러지 않으면
+    연결 줄이 이슈와 **다른 파일**에 생기고, 그때 이슈 주인이 떼면 일괄 `delete` 가 자기 파일에서 0행이 되고
+    (화면은 「뗐습니다」라고 말한다) 붙인 쪽은 이슈가 남의 줄이라 막혀 **아무도 떼지 못하는 연결**이 된다
+    (2026-11-30 리뷰 지적). 붙이는 자리에서 미리 막으면 그 모양이 아예 생기지 않는다.
+
+    single 모드에서는 `require_owner` 가 늘 통과하므로 지금 동작 그대로다.
+    """
+    if block is not None:
+        w.require_owner(s, block, what)
+
+
 def link(s: Session, photo: m.Photo, block: m.Block, role: str) -> m.PhotoLink:
     if role not in ROLES:
         raise w.WriteError("사진 칸이 올바르지 않습니다(사진 / 조치 전 / 조치 후).")
+    require_photo_owner(s, block, f"{block.id} 의 사진")
     row = s.get(m.PhotoLink, (photo.id, block.id, role))
     if row is not None:
         return row
@@ -104,9 +121,24 @@ def link(s: Session, photo: m.Photo, block: m.Block, role: str) -> m.PhotoLink:
 
 
 def unlink(s: Session, photo_id: str, block_id: str, role: str) -> None:
-    """블록에서 사진을 뗀다. **원본 파일과 photo 행은 남긴다**(다른 블록이 쓸 수 있고, 원본 불변)."""
-    s.execute(delete(m.PhotoLink).where(m.PhotoLink.photo_id == photo_id, m.PhotoLink.block_id == block_id,
-                                        m.PhotoLink.role == role))
+    """블록에서 사진을 뗀다. **원본 파일과 photo 행은 남긴다**(다른 블록이 쓸 수 있고, 원본 불변).
+
+    S8 — 먼저 **그 이슈가 내 것인지** 보고(`require_photo_owner`), 그래도 **0행이면 알린다**.
+    일괄 `delete` 문은 split 모드에서 내 파일만 가리키므로 남의 파일에 있는 연결은 조용히 0행이 되어
+    화면만 성공처럼 보였다(2026-11-30 리뷰 지적). 「뗐습니다」가 거짓말을 하지 않게 둘 다 둔다.
+    single 모드에서는 둘 다 통과하므로(0행 = 이미 없는 연결) 지금 동작 그대로다.
+    """
+    blk = s.get(m.Block, block_id)
+    require_photo_owner(s, blk, f"{block_id} 의 사진 연결")
+    there = s.get(m.PhotoLink, (photo_id, block_id, role)) is not None   # 합침 뷰에 보이나(= 어느 파일에든 있나)
+    got = s.execute(delete(m.PhotoLink).where(m.PhotoLink.photo_id == photo_id,
+                                              m.PhotoLink.block_id == block_id,
+                                              m.PhotoLink.role == role))
+    # 보이는데 0행이면 **남의 파일에 있는 연결**이다. 애초에 없던 연결(두 번 누르기)은 그대로 통과시킨다 —
+    # 그 자리에 「다른 PC 에서 고칩니다」를 띄우면 사실과 어긋난다(2026-11-30 리뷰 지적).
+    if there and not got.rowcount and store.is_split():
+        raise w.WriteError(store.row_reason(blk.owner_department_id if blk is not None else "",
+                                          f"{block_id} 의 {ROLES.get(role, role)} 사진 연결"))
     s.flush()
 
 
@@ -114,6 +146,7 @@ def update_info(s: Session, photo_id: str, block: m.Block, role: str, to_role: s
     """사진 구분·이름·설명을 한 번에. 구분이 바뀌면 연결 행을 옮긴다(원본·마킹·순서는 그대로)."""
     if to_role not in ROLES:
         raise w.WriteError("사진 구분이 올바르지 않습니다(사진 / 조치 전 / 조치 후).")
+    require_photo_owner(s, block, f"{block.id} 의 사진")      # S8 — 안내 없이 500 이 되지 않게
     row = s.get(m.PhotoLink, (photo_id, block.id, role))
     if row is None:
         raise w.WriteError(f"{block.id} 에 {ROLES.get(role, role)} 구분으로 연결된 {photo_id} 가 없습니다.")
@@ -134,6 +167,7 @@ def update_info(s: Session, photo_id: str, block: m.Block, role: str, to_role: s
 
 def move(s: Session, photo_id: str, block_id: str, role: str, step: int) -> bool:
     """사진 순서를 앞(-1)/뒤(+1)로. 끝이면 그대로 두고 False."""
+    require_photo_owner(s, s.get(m.Block, block_id), f"{block_id} 의 사진 순서")   # S8
     links = [lk for lk, _ in block_photos(s, block_id)]
     i = next((k for k, lk in enumerate(links) if (lk.photo_id, lk.role) == (photo_id, role)), None)
     if i is None or not (0 <= i + step < len(links)):
@@ -245,6 +279,7 @@ def clean_doc(s: Session, doc: dict, photo: m.Photo) -> dict:
 
 
 def save_annotation(s: Session, photo: m.Photo, block: m.Block, doc: dict) -> m.Annotation:
+    require_photo_owner(s, block, f"{block.id} 의 사진 마킹")      # S8 — 마킹도 이슈가 있는 파일에
     if s.get(m.PhotoLink, (photo.id, block.id, "main")) is None and not any(
             p.id == photo.id for _, p in block_photos(s, block.id)):
         raise w.WriteError("이 블록에 연결된 사진이 아닙니다.")

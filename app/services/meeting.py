@@ -29,6 +29,10 @@ SCHEMA = settings.ROOT / "schema" / "meeting_items.schema.json"
 def get_meeting(s: Session, week_id: str) -> m.Meeting:
     mt = s.scalar(select(m.Meeting).where(m.Meeting.week_id == week_id, m.Meeting.kind == "share").order_by(m.Meeting.id).limit(1))   # M10: 주차당 여러 회의 — 옛 화면은 공유회
     if mt is None:
+        # S8 — 공유회 줄은 **기획만** 만든다(결정 ⑩-b ㉯). 막는 것은 ORM 그물도 하지만 거기서 막히면
+        # 500 이 되므로, 여기서 먼저 한국어로 안내한다(누구에게 요청하나까지).
+        from app.services import studio as st         # 순환 import 회피
+        st.require_meeting_owner("share", None)
         w.ensure_week(s, weeks.from_id(week_id))
         mt = m.Meeting(week_id=week_id, kind="share")
         s.add(mt)

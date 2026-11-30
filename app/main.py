@@ -187,6 +187,25 @@ async def _lock_busy(request: Request, exc: LockBusy):
     return PlainTextResponse(str(exc), status_code=503)
 
 
+from modules.store import StoreReadOnly  # noqa: E402
+
+
+@app.exception_handler(StoreReadOnly)
+async def _store_readonly(request: Request, exc: StoreReadOnly):
+    """S8 — 남의 소유 파일에 쓰려 한 요청. **막는 것은 그대로**(fail closed) 두고 안내만 한국어로 보인다.
+
+    서비스 층이 미리 안내하지 않은 길(일괄 문장·새 호출처)에서 `modules/store.py` 의 그물이 막으면
+    처리기가 없어 500 이 됐다. 메시지는 `store.readonly_reason` 이 만든 「누구에게 요청하나」까지 든 한 줄이다.
+    """
+    from fastapi.responses import JSONResponse, PlainTextResponse
+    if request.url.path.startswith("/api/"):
+        # 키를 셋 다 담는다 — 화면 스크립트가 보는 이름이 자리마다 다르다(`err`·`error`·`detail`).
+        # 하나만 담으면 사진 편집기 같은 곳에서 한국어 안내 대신 「HTTP 403」만 보인다(2026-11-30 리뷰 지적).
+        msg = str(exc)
+        return JSONResponse({"ok": False, "err": msg, "error": msg, "detail": msg}, status_code=403)
+    return PlainTextResponse(str(exc), status_code=403)
+
+
 _NAS_FREE = ("/nas", "/static", "/healthz", "/favicon.ico")
 
 
@@ -573,8 +592,10 @@ def _settings(request: Request, s: Session, **over) -> HTMLResponse:
     last = central.LAST_SYNC
     from app.services import alerts as _al
     from modules import nas
+    from app.services import studio as _stu
     ctx = dict(depts=settings_svc.departments(s), usage=settings_svc.usage(s), errs=[], msg="", nas=nas.status(),
                publish=settings.publish_status(),          # 결정 ⑩ S3 — 「마지막 게시 시각」
+               dup_meetings=_stu.duplicate_meetings(s),    # S8 — 같은 회의 줄이 둘 이상인 자리
                alert_defaults=_al.defaults(s),
                range_weeks=metrics_range(s),
                central=central.status(), last=last,

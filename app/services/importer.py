@@ -36,6 +36,7 @@ from app.services import extract as ex
 from app.services import photos as ph
 from app.services import weeks
 from app.services import writing as w
+from modules import store                 # 전환 지점 — `StoreReadOnly` 를 삼키지 않게(S8)
 from sn_util import ensure_sn
 
 KINDS = {"pptx": "PPT", "html": "HTML", "pdf": "PDF", "xlsx": "엑셀", "mail": "메일"}
@@ -43,7 +44,9 @@ FILE_EXT = {".pptx": "pptx", ".html": "html", ".htm": "html", ".pdf": "pdf", ".x
 XLSX_CHUNK = 60            # 엑셀 시트는 60행마다 한 조각(판정 단위가 너무 커지지 않게)
 PDF_MAX_IMAGES = 4         # PDF 쪽마다 그림은 4개까지(로고·아이콘이 수십 개 붙는 것 방지)
 DECISIONS = {"link": "기존 이슈에 붙이기", "new": "새 이슈", "skip": "건너뛰기"}
-_ID_RE = re.compile(r"\b(?:ISS|PRB|SHR)-\d{4}-\d{4}\b")
+# S8 — ID 에 **소유자 코드**가 들어간 꼴도 집는다(S4·S6, 결정 ⑩): `ISS-2026-0142` · `ISS-2026-D3A-0007`.
+# 코드가 빠지면 split 모드에서 만든 이슈를 외부 자료 붙이기 후보가 놓친다.
+_ID_RE = re.compile(r"\b(?:ISS|PRB|SHR)-\d{4}-(?:[A-Z0-9]{1,8}-)?\d{4}\b")
 _HULL_RE = re.compile(r"(?<![0-9A-Za-z])(?:SN|S)?(\d{4})(?![0-9])", re.I)
 _WORD_RE = re.compile(r"[0-9A-Za-z가-힣]{2,}")
 _IMG_EXT = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}
@@ -569,12 +572,20 @@ class ApplyReport:
 
 def _attach_images(s: Session, piece: m.ImportPiece, b: m.Block) -> int:
     n = 0
+    # S8 — 소유 확인은 **고리 밖에서** 한 번 한다. 안에서 나면 아래 `except (OSError, w.WriteError)` 가
+    # 「그림이 사진 형식이 아니다」로 삼켜 조용히 전부 건너뛴다(2026-11-30 리뷰 지적).
+    if json.loads(piece.images_json or "[]"):
+        w.require_owner(s, b, f"이슈 {b.id} 의 사진")
     for key in json.loads(piece.images_json or "[]"):
         try:
             data = (pc.get_import_dir() / key).read_bytes()
             photo, _ = ph.store(s, data)
             ph.link(s, photo, b, "main")
             n += 1
+        except store.StoreReadOnly:
+            # S8 — 남의 PC 가 만든 이슈에 붙이려 한 것. `StoreReadOnly` 는 `OSError` 의 하위라 아래 except 가
+            # 「사진 형식이 아니다」로 삼켜 **조용히 건너뛰었다**(2026-11-30 리뷰 지적). 올려서 안내한다.
+            raise
         except (OSError, w.WriteError):  # noqa: PERF203 — 그림이 사진 형식이 아니면(EMF 등) 건너뛴다
             continue
     return n
@@ -593,6 +604,14 @@ def apply(s: Session, job: m.ImportJob) -> ApplyReport:
             continue
         if p.decision == "link":
             b = s.get(m.Block, p.block_id)
+            if b is None:           # 그 사이 사라진 이슈 — 조각을 남기고 사유를 돌려준다
+                rep.errors.append(f"{p.no}: 붙일 이슈({p.block_id})가 없습니다. 판정을 다시 골라주세요")
+                continue
+            try:    # S8 — 남의 PC 가 만든 이슈에 붙이면 한 줄 갱신은 0행, 그림은 조용히 건너뛰었다(리뷰 지적)
+                w.require_owner(s, b, f"이슈 {b.id}")
+            except w.WriteError as e:
+                rep.errors.append(f"{p.no}: {e}")       # 조각은 그대로 둔다(그 PC 에서 다시 반영한다)
+                continue
             co.update_line(s, b, wk, p.line or p.title)
             _attach_images(s, p, b)
             p.result_block_id, p.applied = b.id, True
@@ -607,7 +626,12 @@ def apply(s: Session, job: m.ImportJob) -> ApplyReport:
             rep.errors.append(f"{p.no}: AI 정리에 실패했습니다 — {why}. 판정을 「붙이기」로 바꾸거나 메모({memo.id})를 고쳐 다시 정리해주세요")
             continue
         bid = (out.created or out.updated)[0]
-        _attach_images(s, p, s.get(m.Block, bid))
+        s.flush()               # 방금 만든 이슈가 내 파일에 들어간 뒤에 사진을 붙인다(소유 판정이 그 줄을 본다)
+        try:
+            _attach_images(s, p, s.get(m.Block, bid))
+        except w.WriteError as e:
+            # AI 정리가 **남의 PC 가 만든 이슈**를 갱신한 경우(`out.updated`) — 글은 들어갔고 그림만 못 붙는다
+            rep.errors.append(f"{p.no}: 글은 반영했지만 사진은 붙이지 못했습니다 — {e}")
         p.result_block_id, p.applied = bid, True
         rep.created += out.created or [bid]
     s.flush()                                          # 아래 「남은 조각」 조회가 방금 반영한 것을 보게

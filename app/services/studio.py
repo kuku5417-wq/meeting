@@ -98,6 +98,30 @@ def week_meetings(s: Session, week_id: str) -> list[m.Meeting]:
     return sorted(xs, key=lambda x: (order.get(x.kind, 9), dept_order.get(x.owner_dept_id or "", 0), x.id))
 
 
+def duplicate_meetings(s: Session, limit: int = 20) -> list[str]:
+    """같은 (주차, 갈래, 부서)에 회의 줄이 **둘 이상**인 자리 (S8 — `docs/10` 6장 10번).
+
+    생기는 길은 하나다 — 같은 부서의 두 PC 가 그 주 화면을 **거의 같은 순간에 처음** 열면
+    둘이 각자 자기 파일에 회의 줄을 만든다(만들기 직전에 한 번 받아오므로 보통은 생기지 않는다).
+    자료를 잃지는 않지만 둘째 PC 의 제출이 공유회에서 「미제출」로 보일 수 있어 **설정 화면에 띄운다**.
+    없애려면 그 줄의 id 를 (주차·부서)로 결정적으로 만들어야 한다 — 사람 결정(`docs/10` 6장 10번).
+
+    주차에 **하나만** 있어야 하는 갈래(부서 자료·공유회·팀장 정보회의)만 센다 — 호선별·리뷰는
+    `create_adhoc` 으로 한 주에 여러 개 만드는 것이 정상이라 세면 **없는 중복을 띄운다**(2026-11-30 리뷰 지적).
+    """
+    from sqlalchemy import text as _text
+    rows = s.execute(_text(
+        "SELECT week_id, kind, COALESCE(owner_dept_id, '') AS dept, COUNT(*) AS n FROM meeting "
+        "WHERE kind IN ('dept', 'share', 'exec') "
+        "GROUP BY week_id, kind, dept HAVING COUNT(*) > 1 ORDER BY week_id DESC LIMIT :lim"),
+        {"lim": limit}).all()
+    out = []
+    for week_id, kind, dept, n in rows:
+        who = f" {dept}" if dept else ""
+        out.append(f"{week_id} {KINDS.get(kind, kind)}{who} {n}개")
+    return out
+
+
 def past_meetings(s: Session, week_id: str, limit: int = 12) -> list[m.Meeting]:
     return list(s.scalars(select(m.Meeting).where(m.Meeting.week_id < week_id, m.Meeting.kind != "dept")
                           .order_by(m.Meeting.week_id.desc(), m.Meeting.id).limit(limit)))
