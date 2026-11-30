@@ -175,7 +175,9 @@ def home_tasks(s: Session, role: str, dept: str, week_id: str) -> list[Task]:
     if role == "d":
         ok = sum(1 for r in mine if r.b.draft_state == "ok")
         dm = s.scalar(select(m.Meeting).where(m.Meeting.week_id == week_id, m.Meeting.kind == "dept", m.Meeting.owner_dept_id == dept))
-        state = f"{dm.status}{f' · {dm.version}판' if dm and dm.version else ''}" if dm else "구성 중"
+        from app.services import studio as stu          # 순환 import 회피
+        dst, dver = stu.meeting_status(s, dm)           # S9 — 제출 상태는 최신 줄에서(결정 ⑩-c)
+        state = f"{dst}{f' · {dver}판' if dver else ''}" if dm else "구성 중"
         out = [Task("deck", "부서 회의자료", "이번 주 부서 회의자료", f"{state} · 초안 완료 {ok} · 미완료 {len(mine) - ok}",
                     href=f"/studio/{dm.id}" if dm else "/meetings")] + soon
         from app.services import metrics as mts           # 순환 import 회피

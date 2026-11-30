@@ -239,9 +239,16 @@ def _require_row(s: Session, mt: m.Meeting, what: str) -> None:
 def _touched(s: Session, mt: m.Meeting) -> None:
     """제출·발행한 뒤 고치면 「수정됨」 — 다시 제출·발행하면 판이 오른다(이미 나간 판은 그대로).
 
-    S6 — 그 회의 줄이 내 파일에 없으면(같은 부서의 다른 PC 가 만들었다) **조용히 넘어간다**:
-    표시용 칸이라 못 적어도 잃는 것이 없고, 막으면 장 편집이 되지 않는다.
+    S9 — 부서 자료는 「수정됨」도 **내 파일의 새 줄**로 쌓는다(결정 ⑩-c). 그래서 그 회의 줄을 만든 PC 가
+    아니어도 남는다. 이미 「수정됨」이면 더 쌓지 않는다(상태가 그대로이므로 지금 동작과 같다).
+    S6 — 발행 갈래는 그 회의 줄이 내 파일에 없으면 **조용히 넘어간다**: 표시용 칸이라 못 적어도
+    잃는 것이 없고, 막으면 장 편집이 되지 않는다.
     """
+    if stacks_status(mt):
+        st, ver = meeting_status(s, mt)
+        if st in ("제출", "발행") and ver:
+            _add_status(s, mt, "수정됨", ver, latest_version(s, mt))
+        return
     if mt.status in ("제출", "발행") and may_edit_row(s, mt):
         mt.status = "수정됨"
 
@@ -259,10 +266,118 @@ def suggested_start(s: Session, mt: m.Meeting) -> str:
     return last or "carry"
 
 
+# ── 제출 상태 — 추가 전용 줄 (결정 ⑩-c · M17 S9, 2026-11-30) ──────────
+# 제출·「수정됨」은 지금까지 `meeting.status`·`meeting.version` 을 **고치는 일**이었다. 소유자별 파일에서
+# 그 주 회의 줄은 **먼저 화면을 연 PC 의 파일**에 있어(결정 ⑩-b ㉯) 다른 PC 가 고치면 0행이 되므로
+# **제출이 그 PC 에서만** 됐다(담당자 휴가면 그 주 제출이 막힌다). 그래서 상태를 **새 줄로 쌓고**
+# 읽을 때 **최신 줄**을 본다 — `closure.latest`(⑩-a)·`run.directive_state`(⑩-b)와 같은 모양이다.
+# 줄이 없으면 옛 칸을 쓴다 → **옛 자료와 single 모드가 지금과 똑같이** 보인다.
+_EPOCH = datetime(1970, 1, 1)
+STACKED_KINDS = ("dept",)       # 상태를 새 줄로 쌓는 갈래 — 부서 자료만(발행·종료는 공용 소유라 그대로)
+
+
+def stacks_status(mt: m.Meeting) -> bool:
+    """이 회의의 제출 상태를 **새 줄로 쌓나** — split 모드의 부서 자료만(결정 ⑩-c).
+
+    single 모드(사내 반입 1차)는 **쌓지 않는다**. 한 PC 뿐이라 그 회의 줄이 늘 내 것이고 고칠 수 있으니
+    문제가 없다 — 지금 동작을 글자 그대로 둔다(`meeting.status`·`version` 을 보는 옛 SQL 도 그대로 돈다).
+    읽기는 어느 모드에서나 `meeting_status()` 하나로 모아 두므로 화면은 같은 값을 본다.
+    """
+    from modules import store
+    return mt is not None and mt.kind in STACKED_KINDS and store.is_split()
+
+
+def _status_order(r: m.MeetingStatus):
+    """줄 순서 — **판 번호 먼저**, 같은 판 안에서 시각(제출 → 수정됨), 마지막으로 id.
+
+    판 번호를 앞에 두는 이유(2026-11-30 store-reviewer 권고): 서로의 게시본을 아직 못 받은 두 PC 가 각자
+    제출하면 **시계가 빠른 PC 의 옛 판**(3판)이 늦은 PC 의 **새 판**(4판)보다 나중으로 보여 번호가
+    되돌아간다. 번호는 `submitted_max` + 1 로만 올라가므로(단조) 번호가 더 믿을 만한 순서다.
+    같은 판의 제출 → 수정됨 순서는 시각이 정하고(`_add_status` 가 앞 줄보다 늦게 둔다), 정수 `id` 는
+    파일마다 따로 늘어나 시간 순서가 아니므로 마지막 받침으로만 쓴다(`closure._order` 와 같은 결).
+
+    **알고 두는 좁은 틈**(2026-11-30 store-reviewer 권고 — 허용하기로 했다): 받아오기 전의 몇 분 사이에
+    B 가 3판 자료를 고쳐 3판 「수정됨」을 쌓고 A 가 이미 4판을 제출했으면, 받아온 뒤에는 4판 제출이
+    이겨 **B 의 「수정됨」 표시가 빠진다**(줄은 남아 있고 자료도 그대로다 — 다시 제출하면 5판이 된다).
+    고치려면 「가장 높은 판 뒤에 쌓인 수정됨」을 따로 봐야 하는데 복잡해지는 만큼 얻는 것이 작다.
+    """
+    return (r.version or 0, r.created_at or _EPOCH, r.id or 0)
+
+
+def status_rows(s: Session, mt: m.Meeting | None) -> list[m.MeetingStatus]:
+    """그 회의의 제출 상태 줄 전부 — 오래된 것부터(제출 → 수정됨 → 다시 제출 …)."""
+    if mt is None or mt.id is None:
+        return []
+    return sorted(s.scalars(select(m.MeetingStatus).where(m.MeetingStatus.meeting_id == mt.id)),
+                  key=_status_order)
+
+
+def meeting_status(s: Session, mt: m.Meeting | None) -> tuple[str, int]:
+    """그 회의의 **지금 제출 상태와 판 번호** — (상태, 판). 제출 상태를 보는 자리는 모두 이것을 쓴다.
+
+    최신 상태 줄이 있으면 그것, 없으면 **옛 `meeting.status`·`version`**(옛 자료·single 모드·발행 갈래).
+    """
+    if mt is None:
+        return "", 0
+    xs = status_rows(s, mt)
+    if not xs:
+        return mt.status, mt.version or 0
+    last = xs[-1]
+    return last.status, last.version or 0
+
+
+def submitted_max(s: Session, mt: m.Meeting) -> int:
+    """지금까지 나간 판 번호의 **최대값** — 상태 줄·판 스냅샷·옛 회의 줄 칸을 다 본다(합본 포함).
+
+    다음 판은 이 값 + 1 이다. 자기 파일만 보면 다른 PC 가 올린 판과 같은 번호를 다시 쓴다.
+    """
+    vs = [mt.version or 0] + [r.version or 0 for r in status_rows(s, mt)]
+    vs += [v or 0 for v in s.scalars(select(m.MeetingVersion.version)
+                                     .where(m.MeetingVersion.meeting_id == mt.id))]
+    return max(vs)
+
+
+def _add_status(s: Session, mt: m.Meeting, status: str, version: int,
+                v: m.MeetingVersion | None, note: str = "") -> m.MeetingStatus:
+    """제출 상태 줄 하나를 **내 파일에** 쌓는다 — 앞 줄보다 반드시 늦은 시각으로.
+
+    PC 마다 시계가 어긋나면 늦게 쓴 줄이 앞서 보여 「수정됨」이 제출을 덮는다. 순서는 시계가 아니라
+    **인과**(앞 줄 다음)로 정한다 — `closure.next_at`·`run._report_at` 과 같은 뜻이다.
+    """
+    from modules import store
+    now = datetime.now()
+    xs = status_rows(s, mt)
+    at = xs[-1].created_at if xs else None
+    row = m.MeetingStatus(meeting_id=mt.id, status=status, version=version,
+                          version_id=v.id if v is not None else None,
+                          by_owner=store.owner_key() or "", note=note,
+                          created_at=now if at is None or now > at else at + timedelta(seconds=1))
+    s.add(row)
+    return row
+
+
 # ── 판(제출·발행) ───────────────────────────────────────
 def latest_version(s: Session, mt: m.Meeting | None) -> m.MeetingVersion | None:
+    """지금 참조하는 판 — **최신 상태 줄이 가리키는 판**, 없으면 번호가 가장 큰 판 (S9).
+
+    두 PC 가 받아오기 전에 각자 제출하면 **같은 번호의 판이 둘** 보일 수 있다. 그때 어느 쪽을 보느냐가
+    공유회 참조 판이므로 상태 줄의 `version_id` 로 가린다(그 판을 아직 받지 못했으면 같은 번호의 판 하나).
+    """
     if mt is None:
         return None
+    xs = status_rows(s, mt)
+    if xs:
+        last = xs[-1]
+        v = s.get(m.MeetingVersion, last.version_id) if last.version_id else None
+        if v is not None and v.meeting_id == mt.id:
+            return v
+        if last.version:
+            v = s.scalar(select(m.MeetingVersion)
+                         .where(m.MeetingVersion.meeting_id == mt.id,
+                                m.MeetingVersion.version == last.version)
+                         .order_by(m.MeetingVersion.id).limit(1))
+            if v is not None:
+                return v
     return s.scalar(select(m.MeetingVersion).where(m.MeetingVersion.meeting_id == mt.id).order_by(m.MeetingVersion.version.desc()).limit(1))
 
 
@@ -634,15 +749,28 @@ def unsummarize(s: Session, it: m.ReportItem) -> list[m.ReportItem]:
 
 
 def _freeze(s: Session, mt: m.Meeting, status: str) -> m.MeetingVersion:
-    _require_row(s, mt, status)         # S6 — 판은 그 회의 줄과 **같은 파일**에 쌓인다(0행 방지)
-    if mt.status == status and latest_version(s, mt) is not None and not changes(s, mt):
-        raise StudioError(f"이미 {status}한 {mt.version}판과 같습니다. 고친 것이 생기면 다시 {status}해주세요.")
-    mt.version = (mt.version or 0) + 1
-    mt.status = status
+    """판으로 고정한다 — 부서 자료(제출)는 상태를 **새 줄**로, 발행 갈래는 회의 줄의 칸으로 (S9).
+
+    부서 자료는 그 회의 줄을 만든 PC 가 아니어도 제출할 수 있다(결정 ⑩-c). 판 스냅샷은 **내 파일**에
+    쌓이고, 상태 줄이 그 판을 가리킨다. 번호는 **합본까지 포함한 최대값 + 1** 이다.
+    """
+    stack = stacks_status(mt)
+    if not stack:
+        _require_row(s, mt, status)     # S6 — 판은 그 회의 줄과 **같은 파일**에 쌓인다(0행 방지)
+    cur, ver = meeting_status(s, mt)
+    if cur == status and latest_version(s, mt) is not None and not changes(s, mt):
+        raise StudioError(f"이미 {status}한 {ver}판과 같습니다. 고친 것이 생기면 다시 {status}해주세요.")
+    nv = submitted_max(s, mt) + 1
+    if not stack:
+        mt.version = nv
+        mt.status = status
     d = deck(s, mt)
-    d["meeting"].update(status=status, version=mt.version)
-    v = m.MeetingVersion(meeting_id=mt.id, version=mt.version, published_at=datetime.now(), snapshot_json=json.dumps(d, ensure_ascii=False, default=str))
+    d["meeting"].update(status=status, version=nv)
+    v = m.MeetingVersion(meeting_id=mt.id, version=nv, published_at=datetime.now(), snapshot_json=json.dumps(d, ensure_ascii=False, default=str))
     s.add(v)
+    if stack:
+        s.flush()                       # 판 줄의 번호를 받아 상태 줄이 **그 판**을 가리키게 한다
+        _add_status(s, mt, status, nv, v)
     s.flush()
     return v
 
@@ -834,15 +962,17 @@ def deck(s: Session, mt: m.Meeting) -> dict:
             ref_ids = {b["id"] for it in refs for b in it["blocks"]}
             mine = [it for it in mine if not any(b["id"] in ref_ids for b in it["blocks"])] if refs else mine
             if v:
-                state = f"제출 {v.version}판" + (" · 뒤에 수정됨" if dm.status == "수정됨" else "")
+                dst, dver = meeting_status(s, dm)        # S9 — 제출 상태는 최신 줄이 정본이다
+                state = f"제출 {dver or v.version}판" + (" · 뒤에 수정됨" if dst == "수정됨" else "")
             else:
                 state = "미제출" + (" · 원장으로 채움" if any(it["src"] == "원장 채움" for it in mine) else "")
             sections.append({"dept_id": d.id, "dept": d.name, "state": state, "ref": dm.id if dm else None, "items": refs + mine})
     else:
         sections = [{"dept_id": mt.owner_dept_id, "dept": names.get(mt.owner_dept_id or "", ""), "state": "", "ref": None,
                      "items": [_item_json(s, it, mt.week_id, names) for it in own]}]
-    meta = {"id": mt.id, "kind": mt.kind, "kind_label": KINDS.get(mt.kind, mt.kind), "title": mt.title, "status": mt.status,
-            "version": mt.version, "week": mt.week_id, "dept": names.get(mt.owner_dept_id or "", ""), "hull": mt.hull_id or ""}
+    mstatus, mver = meeting_status(s, mt)       # S9 — 제출 상태·판 번호는 최신 줄에서(발행 갈래는 회의 줄 칸)
+    meta = {"id": mt.id, "kind": mt.kind, "kind_label": KINDS.get(mt.kind, mt.kind), "title": mt.title, "status": mstatus,
+            "version": mver, "week": mt.week_id, "dept": names.get(mt.owner_dept_id or "", ""), "hull": mt.hull_id or ""}
     from app.services import run as rn            # 순환 import 회피(run 이 이 모듈을 쓴다)
     return {"meeting": meta, "sections": sections, "cover": _cover(s, mt, sections), "forms": FORMS,
             "directives": rn.directives_for(s, mt)}

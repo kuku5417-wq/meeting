@@ -330,8 +330,9 @@ def _dept_submissions(s: Session, week_id: str) -> list[dict]:
         if mt.kind != "dept":
             continue
         d = s.get(Department, mt.owner_dept_id)
-        done = mt.status in ("제출", "수정됨") and mt.version > 0
-        state = f"제출 {mt.version}판" + (" · 뒤에 수정" if mt.status == "수정됨" else "") if done else ("구성 중" if mt.start_mode or mt.version else "시작 전")
+        st, ver = studio_svc.meeting_status(s, mt)      # S9 — 제출 상태는 최신 줄에서(결정 ⑩-c)
+        done = st in ("제출", "수정됨") and ver > 0
+        state = f"제출 {ver}판" + (" · 뒤에 수정" if st == "수정됨" else "") if done else ("구성 중" if mt.start_mode or ver else "시작 전")
         out.append({"id": mt.owner_dept_id, "name": d.name if d else mt.owner_dept_id, "state": state, "done": done})
     return out
 
@@ -378,8 +379,11 @@ def meetings_page(request: Request, s: Session = Depends(get_session)):
     s.commit()
     mts = studio_svc.week_meetings(s, wk.id)
     counts = {mt.id: sum(len(sec["items"]) for sec in studio_svc.deck(s, mt)["sections"]) for mt in mts}
+    past = studio_svc.past_meetings(s, wk.id)
+    # S9 — 부서 자료의 제출 상태·판은 **최신 상태 줄**에서 본다(결정 ⑩-c). 발행 갈래는 회의 줄 칸 그대로.
+    states = {mt.id: studio_svc.meeting_status(s, mt) for mt in list(mts) + list(past)}
     hulls = sorted({h for h in s.scalars(select(Hull.id))})
-    return _page(request, "meetings.html", "studio", meetings=mts, past=studio_svc.past_meetings(s, wk.id), counts=counts,
+    return _page(request, "meetings.html", "studio", meetings=mts, past=past, counts=counts, states=states,
                  kinds=studio_svc.KINDS, hulls=hulls,
                  depts={d.id: d.name for d in s.scalars(select(Department))}, err=request.query_params.get("err", ""))
 

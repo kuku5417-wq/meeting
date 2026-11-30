@@ -5419,6 +5419,320 @@ def t_s8(c) -> None:
         store.forget_cache()
 
 
+def t_s9(c) -> None:
+    """결정 ⑩ M17 S9 — 부서 자료의 **제출 상태를 추가 전용 줄로**(결정 ⑩-c, 2026-11-30).
+
+    그 주 부서 회의 줄은 **먼저 화면을 연 PC 의 파일**에 있어(㉯) 제출(상태·판 번호를 고치는 일)이
+    그 PC 에서만 됐다. 상태를 새 줄로 쌓아 **부서의 어느 PC 에서나** 제출되게 한 것을 본다.
+    ① 같은 부서 둘째 PC 에서 제출 ② 기획 PC 의 제출 현황·참조 판 ③ 옛 자료(줄 없음)
+    ④ 「수정됨」이 새 줄로 쌓이고 다시 제출하면 다음 판 ⑤ single 모드는 지금 동작 그대로.
+    """
+    import sqlite3
+    import tempfile as _tf
+    from datetime import date as _date
+
+    from sqlalchemy import text
+    from sqlalchemy.orm import Session as _Session
+
+    import config.paths as paths
+    from app import db as appdb
+    from app import models as m
+    from app.services import studio as stu
+    from modules import store
+    from scripts import split_store as sps
+
+    BC = ("id, block_type, title, owner_department_id, created_week_id, status, body, row_version, origin, "
+          "draft_state, cause_text, action_text, decision_needed, important, due_event, alert_off_reason")
+
+    def blk(bid, title, dept="D3"):
+        return (f"INSERT INTO block ({BC}) VALUES ('{bid}','issue','{title}','{dept}','2026-W43','진행','',0,"
+                "'memo','none','','','',0,'','')")
+
+    # ── 새 표가 **양쪽에** 등록됐나 (빠뜨리면 이전 스크립트가 멈춘다) ──
+    check("S9 — 제출 상태 표가 **소유자 지도와 이전 스크립트 양쪽에** 등록됐다(한쪽만이면 S7 이 멈춘다)",
+          "meeting_status" in store.SPLIT_TABLES and store.owner_of("meeting_status") == "양쪽"
+          and "meeting_status" in store.tables_for(store.SCHEMA_DP)
+          and "meeting_status" in store.tables_for(store.SCHEMA_CO)
+          and bool(sps.owner_sql("meeting_status")[0]) and "meeting_status" in sps.all_tables())
+    check("S9 — 제출 상태 줄은 **덧붙이는 기록**이라 가리지 않는다(`ROW_OWNED` 가 아니다 — 둘 다 보인다)",
+          "meeting_status" not in store.ROW_OWNED and "meeting_status" not in store.FOLD_TABLES)
+
+    had = {k: os.environ.get(k) for k in ("MEETING_OWNER", "MEETING_DEPT", "MEETING_DATA_PATH",
+                                          "MEETING_STORE_PATH")}
+    tmp = Path(_tf.mkdtemp(prefix="meeting_s9_"))
+    nas = tmp / "nas"                       # 게시 폴더(PC 들이 함께 보는 곳)
+    engines = []
+
+    def be(owner, sub):
+        """그 PC 가 된다 — 소유자와 쓰는 폴더만 바꾼다(게시 폴더는 공유)."""
+        os.environ["MEETING_OWNER"] = owner
+        os.environ.pop("MEETING_DEPT", None)
+        os.environ["MEETING_STORE_PATH"] = str(tmp / sub)
+        os.environ["MEETING_DATA_PATH"] = str(nas)
+        paths.invalidate_cache()
+        store.prepare()
+
+    def engine():
+        e = appdb._make_engine(f"sqlite:///{paths.db_path().as_posix()}")
+        store.install(e)
+        engines.append(e)
+        return e
+
+    def seed_masters():
+        """그 PC 의 로컬 공용 파일에 기준정보를 심는다(공용 PC 가 올린 판을 받은 모양)."""
+        con = sqlite3.connect(str(paths.owner_db_path("shared")))
+        try:
+            con.executescript(
+                "INSERT OR IGNORE INTO department (id,name,code,order_no) VALUES ('D3','자재부','MAT',30);"
+                "INSERT OR IGNORE INTO department (id,name,code,order_no) VALUES ('D5','전장부','ELE',50);"
+                "INSERT OR IGNORE INTO week (id,start_date,end_date) "
+                "VALUES ('2026-W43','2026-10-19','2026-10-25');"
+                "INSERT OR IGNORE INTO week (id,start_date,end_date) "
+                "VALUES ('2026-W40','2026-09-28','2026-10-04');")
+            con.commit()
+        finally:
+            con.close()
+
+    def one(path, sql, args=()):
+        con = sqlite3.connect(str(path))
+        try:
+            return con.execute(sql, args).fetchone()
+        finally:
+            con.close()
+
+    try:
+        # ── ① 자재부 a PC — 그 주 회의 줄을 만들고 장 하나를 넣어 올린다 ──
+        be("D3a", "pcA")
+        seed_masters()
+        eA = engine()
+        with _Session(eA) as s:
+            stu.ensure_week_meetings(s, "2026-W43")
+            s.commit()
+            s.execute(text(blk("ISS-S9-A", "a PC 가 쓴 초안")))
+            s.commit()
+            mtA = stu.week_meeting(s, "2026-W43", "dept", "D3")
+            a_mid = mtA.id
+            stu.add_item(s, mtA, "ISS-S9-A")
+            s.commit()
+        store.publish(force=True)
+
+        # ── ② 같은 부서 b PC — **남의 파일에 있는 회의 줄**인데 제출이 된다(이 조각의 완료 기준) ──
+        be("D3b", "pcB")
+        seed_masters()
+        store.fetch()
+        eB = engine()
+        dpB = paths.owner_db_path("dept-D3b")
+        with _Session(eB) as s:
+            mt = stu.week_meeting(s, "2026-W43", "dept", "D3")
+            mt_id = mt.id if mt is not None else None
+            row_mine = store.row_is_mine(s, "meeting", "id", mt.id)
+            row_editable = stu.may_edit_row(s, mt)
+            s.execute(text(blk("ISS-S9-B", "b PC 가 쓴 초안")))
+            s.commit()
+            itB = stu.add_item(s, mt, "ISS-S9-B")
+            v1 = stu.submit(s, mt)
+            s.commit()
+            st1, n_items, v1_ver, itB_id = stu.meeting_status(s, mt), len(stu.items(s, mt)), v1.version, itB.id
+        check("S9 완료기준 — 같은 부서 **둘째 PC** 에서 제출이 된다(그 주 회의 줄은 첫째 PC 파일에 있다)",
+              mt_id == a_mid and not row_mine and not row_editable
+              and st1 == ("제출", 1) and v1_ver == 1 and n_items == 2,
+              f"{st1} / 내 줄 {row_mine} / 줄 편집 {row_editable} / 장 {n_items}")
+        check("S9 — 제출은 **내 파일의 새 줄**이고 남의 회의 줄은 그대로다(파일을 넘는 UPDATE 0행 방지)",
+              one(dpB, "SELECT status, version, by_owner FROM meeting_status WHERE meeting_id=?",
+                  (a_mid,)) == ("제출", 1, "D3b")
+              and one(paths.get_publish_dir() / "dept-D3a.db",
+                      "SELECT status, version FROM meeting WHERE id=?", (a_mid,)) == ("구성 중", 0)
+              and one(dpB, "SELECT version FROM meeting_version WHERE meeting_id=?", (a_mid,)) == (1,))
+
+        # ── ③ 제출 뒤 고치면 「수정됨」이 새 줄로 · 다시 제출하면 **다음 판** ──
+        with _Session(eB) as s:
+            mt = stu.week_meeting(s, "2026-W43", "dept", "D3")
+            stu.update_item(s, s.get(m.ReportItem, itB_id), "line", "b PC 가 한 줄을 고친다")
+            s.commit()
+            st2 = stu.meeting_status(s, mt)
+            v2 = stu.submit(s, mt)
+            s.commit()
+            st3 = stu.meeting_status(s, mt)
+            rows = [(r.status, r.version, r.by_owner) for r in stu.status_rows(s, mt)]
+            ats = [r.created_at for r in stu.status_rows(s, mt)]
+            lv = stu.latest_version(s, mt)
+            v2_ver = v2.version
+            lv_same = lv is not None and lv.id == v2.id and lv.version == 2
+        check("S9 — 제출 뒤 자료를 고치면 「수정됨」이 **새 줄로** 쌓인다(판 번호는 그대로)",
+              st2 == ("수정됨", 1) and rows[:2] == [("제출", 1, "D3b"), ("수정됨", 1, "D3b")], repr(rows))
+        check("S9 — 다시 제출하면 **다음 판**이고, 참조 판은 최신 상태 줄이 가리키는 판이다",
+              st3 == ("제출", 2) and v2_ver == 2 and lv_same and len(rows) == 3, f"{st3} / {rows}")
+        check("S9 — 상태 줄의 시각은 **앞 줄보다 늦다**(PC 시계가 어긋나도 순서가 뒤집히지 않는다)",
+              all(a <= b for a, b in zip(ats, ats[1:])), repr([str(x) for x in ats]))
+        store.publish(force=True)
+
+        # ── ④ 기획(공용) PC — 공유회의 제출 현황·참조 판이 맞게 보인다(받아오기 뒤 합본으로) ──
+        be("공용", "pcC")
+        seed_masters()
+        store.fetch()
+        eC = engine()
+        with _Session(eC) as s:
+            stu.ensure_week_meetings(s, "2026-W43")
+            s.commit()
+            share = stu.week_meeting(s, "2026-W43", "share")
+            dm = stu.week_meeting(s, "2026-W43", "dept", "D3")
+            cst = stu.meeting_status(s, dm)
+            cver = stu.latest_version(s, dm)
+            cver_ver = cver.version if cver is not None else None
+            d = stu.deck(s, share)
+            sec = next(x for x in d["sections"] if x["dept_id"] == "D3")
+            refs = [it for it in sec["items"] if it["ref"] == dm.id]
+            ref_ids = sorted({b["id"] for it in refs for b in it["blocks"]})
+            submit = d["cover"]["submit"]
+            from app import main as appmain
+            tiles = {x["id"]: (x["state"], x["done"]) for x in appmain._dept_submissions(s, "2026-W43")}
+            sub_err = ""                        # 「제출은 부서」 — 기획 PC 는 남의 부서 자료를 제출하지 않는다
+            try:
+                stu.submit(s, dm)
+            except stu.StudioError as e:
+                sub_err = str(e)
+            s.rollback()
+            n_after = len(stu.status_rows(s, dm))
+        check("S9 완료기준 — 기획 PC 의 **공유회 제출 현황**이 맞게 보인다(둘째 PC 가 낸 판이다)",
+              cst == ("제출", 2) and sec["state"] == "제출 2판" and submit == "1/2"
+              and tiles.get("D3") == ("제출 2판", True), f"{cst} / {sec['state']} / {submit} / {tiles}")
+        check("S9 완료기준 — 공유회가 **그 판을 참조로** 싣는다(두 PC 의 장이 다 보인다)",
+              cver_ver == 2 and refs and ref_ids == ["ISS-S9-A", "ISS-S9-B"], f"{cver_ver} / {ref_ids}")
+        check("S9 — 「제출은 부서」 — 기획 PC 가 부서 자료를 제출하려 하면 막고 상태 줄도 생기지 않는다",
+              "읽기만" in sub_err and n_after == 3, f"{sub_err[:80]} / 줄 {n_after}")
+
+        # ── 받아오기 전에 **두 PC 가 각자 제출**하면 — 둘 다 남고 번호는 되돌아가지 않는다 ──
+        be("D3a", "pcA")
+        eA2 = engine()                      # a PC 는 b PC 의 게시본을 아직 받지 않았다
+        with _Session(eA2) as s:
+            mt = stu.week_meeting(s, "2026-W43", "dept", "D3")
+            blind = stu.meeting_status(s, mt)
+            vA = stu.submit(s, mt)
+            s.commit()
+            vA_ver = vA.version
+        store.publish(force=True)
+        be("공용", "pcC")
+        store.fetch(force=True)
+        eC2 = engine()
+        with _Session(eC2) as s:
+            dm = stu.week_meeting(s, "2026-W43", "dept", "D3")
+            both = [(r.status, r.version, r.by_owner) for r in stu.status_rows(s, dm)]
+            now_st = stu.meeting_status(s, dm)
+            lv2 = stu.latest_version(s, dm)
+            lv2_ver = lv2.version if lv2 is not None else None
+            nxt = stu.submitted_max(s, dm) + 1
+        check("S9 — 서로 못 받은 두 PC 가 각자 제출해도 **두 판·두 줄이 다 남는다**(자료가 사라지지 않는다)",
+              blind == ("구성 중", 0) and vA_ver == 1 and len(both) == 4
+              and sorted(r for r in both if r[1] == 1) == [("수정됨", 1, "D3b"), ("제출", 1, "D3a"),
+                                                           ("제출", 1, "D3b")],
+              f"{blind} / {both}")
+        check("S9 — 같은 번호가 둘이어도 **번호가 되돌아가지 않는다**(판 번호가 순서를 정한다 — 다음은 3판)",
+              now_st == ("제출", 2) and lv2_ver == 2 and nxt == 3,
+              f"{now_st} / 참조 {lv2_ver} / 다음 {nxt}")
+
+        # ── ⑤ 옛 자료 — 상태 줄이 없고 `meeting.status` 만 있는 회의는 **지금과 똑같이** 보인다 ──
+        be("D3b", "pcB")
+        eB2 = engine()
+        con = sqlite3.connect(str(dpB))
+        try:
+            con.execute("INSERT INTO meeting (id, week_id, kind, title, owner_dept_id, status, version, "
+                        "order_json) VALUES (70001,'2026-W40','dept','옛 자재부 자료','D3','제출',3,'')")
+            con.execute("INSERT INTO meeting_version (id, meeting_id, version, published_at, snapshot_json) "
+                        "VALUES (70002,70001,3,'2026-10-01 09:00:00',?)",
+                        ('{"meeting": {"week": "2026-W40"}, "sections": [], "cover": {}}',))
+            con.commit()
+        finally:
+            con.close()
+        with _Session(eB2) as s:
+            old = s.get(m.Meeting, 70001)
+            o1 = stu.meeting_status(s, old)
+            ov = stu.latest_version(s, old)
+            ov_ver = ov.version if ov is not None else None
+            stu.add_item(s, old, "ISS-S9-B")        # 옛 판 뒤에 고치면 「수정됨」이 **새 줄로** 이어진다
+            s.commit()
+            o2 = stu.meeting_status(s, old)
+            o_rows = [(r.status, r.version) for r in stu.status_rows(s, old)]
+        check("S9 완료기준 — 옛 자료(상태 줄 없음)는 **옛 `meeting.status`·판 번호**를 그대로 보여 준다",
+              o1 == ("제출", 3) and ov_ver == 3, f"{o1} / {ov_ver}")
+        check("S9 — 옛 자료에도 새 줄이 이어진다(옛 칸은 건드리지 않는다 — 원본은 바꾸지 않는다)",
+              o2 == ("수정됨", 3) and o_rows == [("수정됨", 3)]
+              and one(dpB, "SELECT status, version FROM meeting WHERE id=70001") == ("제출", 3),
+              f"{o2} / {o_rows}")
+
+        # ── ⑥ single 모드(사내 반입 1차) — 제출·수정됨·발행이 **지금 동작 그대로**다 ──
+        os.environ.pop("MEETING_OWNER", None)
+        os.environ["MEETING_DATA_PATH"] = str(tmp / "solo")
+        os.environ["MEETING_STORE_PATH"] = str(tmp / "solo")
+        paths.invalidate_cache()
+        store.forget_cache()
+        src = tmp / "solo" / "meeting.db"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        e0 = appdb._make_engine(f"sqlite:///{src.as_posix()}")
+        engines.append(e0)
+        appdb.Base.metadata.create_all(e0)
+        with _Session(e0) as s:
+            s.add_all([m.Department(id="D3", name="자재부", code="MAT", order_no=30),
+                       m.Week(id="2026-W43", start_date=_date(2026, 10, 19), end_date=_date(2026, 10, 25))])
+            s.flush()
+            dept = m.Meeting(week_id="2026-W43", kind="dept", title="자재부 자료", owner_dept_id="D3")
+            sh = m.Meeting(week_id="2026-W43", kind="share", title="공유회")
+            s.add_all([dept, sh])
+            s.execute(text(blk("ISS-S9-S1", "단독 초안 1")))
+            s.execute(text(blk("ISS-S9-S2", "단독 초안 2")))
+            s.execute(text(blk("ISS-S9-S3", "단독 초안 3")))
+            s.commit()
+            stacks = stu.stacks_status(dept)
+            stu.add_item(s, dept, "ISS-S9-S1")
+            stu.submit(s, dept)
+            s.commit()
+            col1 = (dept.status, dept.version)
+            fn1 = stu.meeting_status(s, dept)
+            n_rows = len(stu.status_rows(s, dept))
+            stu.add_item(s, dept, "ISS-S9-S2")
+            s.commit()
+            col2 = (dept.status, dept.version)
+            stu.add_item(s, sh, "ISS-S9-S3")
+            stu.publish(s, sh)
+            s.commit()
+            col3 = (sh.status, sh.version)
+        check("S9 — single 모드는 **쌓지 않고** 지금처럼 회의 줄의 칸을 고친다(사내 반입 1차 그대로)",
+              not stacks and col1 == ("제출", 1) and n_rows == 0 and col2 == ("수정됨", 1),
+              f"{col1} / 줄 {n_rows} / {col2}")
+        check("S9 — single 모드에서 읽는 함수가 **칸과 같은 값**을 돌려주고 발행도 그대로다",
+              fn1 == col1 and col3 == ("발행", 1), f"{fn1} / {col3}")
+
+        # ── 이전 스크립트가 상태 줄을 **그 회의의 부서 파일**로 가른다(가르는 규칙 글귀를 실제 SQL 로 본다) ──
+        con = sqlite3.connect(str(src))
+        try:
+            con.execute("INSERT INTO meeting_status (meeting_id, status, version, by_owner, note, created_at) "
+                        "SELECT id, '제출', 1, '', '', '2026-10-23 09:00:00' FROM meeting WHERE kind='dept'")
+            con.execute("INSERT INTO meeting_status (meeting_id, status, version, by_owner, note, created_at) "
+                        "SELECT id, '발행', 1, '', '', '2026-10-23 10:00:00' FROM meeting WHERE kind='share'")
+            con.commit()
+        finally:
+            con.close()
+        srccon = sps.open_src(src)
+        try:
+            owners = sorted(x[0] for x in srccon.execute(
+                f"SELECT {sps.owner_expr('meeting_status')} FROM src.meeting_status t").fetchall())
+            files = sorted({sps.file_for("meeting_status", o) for o in owners})
+        finally:
+            srccon.close()
+        check("S9 — 이전 스크립트가 상태 줄을 **그 회의의 주인**에게 가른다(부서 자료 → 부서 파일)",
+              owners == sorted(["D3", store.SHARED]) and files == ["dept-D3", "shared"],
+              f"{owners} / {files}")
+    finally:
+        for e in engines:
+            e.dispose()
+        for k, v in had.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        paths.invalidate_cache()
+        store.forget_cache()
+
+
 def t_llm_c(c) -> None:
     t_llm()
 
@@ -5427,7 +5741,7 @@ def t_llm_c(c) -> None:
 GROUPS = (t_masters_api, t_hub, t_llm_c, t_write_flow, t_carry, t_photos, t_metrics, t_meeting, t_export,
           t_knowledge, t_save_and_extract,          # 블록 ID 를 새로 쓰므로 뒤쪽에
           t_unregistered, t_dashboard_report, t_settings, t_central, t_m9, t_m10, t_m11, t_m12, t_m13, t_f16_f21, t_events, t_storage, t_nas, t_free, t_free_link, t_free_scope, t_free_merge, t_free_adopt, t_edit_lock, t_free_ppt,
-          t_store, t_publish, t_s4, t_s5, t_s6, t_s7, t_s8)   # M17 S2~S8 — 임시 폴더에 제 파일을 만들어 쓰므로 맨 뒤에
+          t_store, t_publish, t_s4, t_s5, t_s6, t_s7, t_s8, t_s9)   # M17 S2~S9 — 임시 폴더에 제 파일을 만들어 쓰므로 맨 뒤에
 
 
 def main() -> int:

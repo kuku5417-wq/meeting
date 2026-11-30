@@ -55,9 +55,10 @@ def migrate(s: Session, until_week: str | None = None) -> Report:
             dm = st.week_meeting(s, wk, "dept", sec.department_id)
             if dm is None or not blocks:
                 continue
-            if st.items(s, dm) or dm.version:
+            dver = st.meeting_status(s, dm)[1]          # S9 — 제출 판 번호는 최신 상태 줄에서(결정 ⑩-c)
+            if st.items(s, dm) or dver:
                 rep.skipped.append(f"{wk} {sec.department_id} — 이미 장·판이 있음")
-                any_submit = any_submit or bool(dm.version)
+                any_submit = any_submit or bool(dver)
                 continue
             for n, b in enumerate(blocks):
                 s.add(m.ReportItem(meeting_id=dm.id, kind="single", block_id=b.id, line=_line(s, b, wk),

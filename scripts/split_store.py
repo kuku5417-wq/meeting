@@ -165,6 +165,9 @@ OWNER_SQL: dict[str, tuple[str, str]] = {
     "meeting": ("t.owner_dept_id", SHARED),
     "meeting_version": ("(SELECT m.owner_dept_id FROM src.meeting m WHERE m.id = t.meeting_id)",
                         SHARED),
+    #   제출 상태 줄(S9, 결정 ⑩-c) — 판과 같다. 그 회의의 주인 것이다(부서 자료만 쌓인다).
+    "meeting_status": ("(SELECT m.owner_dept_id FROM src.meeting m WHERE m.id = t.meeting_id)",
+                       SHARED),
     #   지시사항 — 만드는 것은 진행자(공용). **완료 보고 줄**(`reports_id` 있음)만 그 부서 파일로.
     #   옛 한 줄에 `status='완료'`·`done_note` 가 적혀 있으면 그대로 둔다(두 줄로 쪼개지 않는다).
     "directive": ("CASE WHEN t.reports_id IS NOT NULL THEN t.dept_id ELSE NULL END", SHARED),

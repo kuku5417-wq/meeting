@@ -115,6 +115,31 @@ class MeetingVersion(Base):
     snapshot_json: Mapped[str] = mapped_column(Text)
 
 
+class MeetingStatus(Base):
+    """부서 회의자료의 **제출 상태 한 줄** — 추가 전용(결정 ⑩-c, M17 S9, 2026-11-30).
+
+    제출·「수정됨」은 지금까지 `meeting.status`·`meeting.version` 을 **고치는 일**이었다. 소유자별 파일에서
+    그 주 회의 줄은 **먼저 화면을 연 PC 의 파일**에 있으므로(결정 ⑩-b ㉯) 다른 PC 가 고치면 0행이 되어
+    **제출이 그 PC 에서만** 됐다(담당자 휴가면 그 주 제출이 막힌다). 그래서 상태를 **새 줄로 쌓고**
+    읽을 때 **최신 줄**을 본다 — `closure` 승인(⑩-a)·지시 완료 보고(⑩-b)와 같은 모양이다.
+
+    - 줄이 **없으면** 옛 `meeting.status`·`meeting.version` 을 쓴다(옛 자료가 그대로 돈다).
+    - 읽는 자리는 `app/services/studio.meeting_status()` 하나다.
+    - **부서 자료(kind=dept)만** 쌓는다. 발행(공유회·팀장 정보회의)·종료는 공용 소유라 지금 그대로다.
+    - `version_id` 는 그 상태가 가리키는 판 줄이다 — 두 PC 가 같은 번호의 판을 각자 만들어
+      **같은 번호가 둘** 보일 때 어느 판을 참조하는지 가린다(`studio.latest_version`).
+    """
+    __tablename__ = "meeting_status"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    meeting_id: Mapped[int] = mapped_column(ForeignKey("meeting.id"), index=True)
+    status: Mapped[str] = mapped_column(String(8))                    # 제출 / 수정됨
+    version: Mapped[int] = mapped_column(Integer, default=0)          # 그 상태가 가리키는 판 번호
+    version_id: Mapped[int | None] = mapped_column(ForeignKey("meeting_version.id"))   # 그 판 줄
+    by_owner: Mapped[str] = mapped_column(String(16), default="")     # 적은 PC(MEETING_OWNER, 단독 모드는 빈칸)
+    note: Mapped[str] = mapped_column(Text, default="")               # 메모(사유·비고)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
 # 편집 잠금(15-7)은 **표가 아니다** — 결정 ⑩ M17 S3 에서 `edit_lock` 표를 없애고
 # 데이터 폴더(사내망이면 NAS)의 **잠금 파일 하나 = 자료 하나**로 옮겼다(`app/services/locks.py`).
 # 이유: 잠금은 여러 PC 가 함께 봐야 뜻이 있는데, 소유자별 파일은 로컬이라 남이 볼 수 없다(docs/10 발견 2).

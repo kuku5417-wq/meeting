@@ -134,16 +134,34 @@ published/dept-D7.db ─┘ fetched/dept-D7.db ─┘   (읽기 전용)       mi
 - **게시 재시도**(`replace_retry`) — 남의 받아오기가 우리 게시본을 읽는 중이면 Windows 에서
   `os.replace` 가 `PermissionError` 다. 짧게 몇 번 다시 하고, 그래도 안 되면 다음 주기로 미룬다.
 
+## S9 (2026-11-30) — 부서 자료의 제출 상태를 추가 전용 줄로 (결정 ⑩-c)
+
+`meeting_status` 표를 더했다(`SPLIT_TABLES`, `ROW_OWNED` 가 아니다).
+
+- 그 주 부서 회의 줄은 **먼저 화면을 연 PC 의 파일**에 있다(㉯). 제출은 그 줄의 `status`·`version` 을
+  **고치는 일**이라 남의 파일 줄은 못 고쳐(`row_in_file` 이 막는다) **제출이 그 PC 에서만** 됐다.
+- 그래서 제출·「수정됨」을 **내 파일에 새 줄**로 쌓고 읽을 때 **최신 줄**을 본다. 줄이 없으면
+  옛 `meeting.status`·`version` 이다 — **옛 자료와 single 모드가 지금과 똑같이** 보인다.
+- 읽는 자리는 `app/services/studio.meeting_status()` 하나다(제출 현황 띠·공유회 참조 판·홈·회의 목록·
+  스튜디오 메타·옛 섹션 이전). **발행·종료는 손대지 않았다** — 공용 소유라 기획 PC 가 쓴다.
+- 판 번호는 **합본까지 포함한 최대값 + 1**(`studio.submitted_max`). 같은 번호가 둘 보이면
+  **최신 상태 줄이 가리키는 판**(`meeting_status.version_id`)을 쓴다.
+- 줄 순서는 **판 번호가 먼저**다(`studio._status_order`: `version` → `created_at` → `id`). 서로 못 받은
+  두 PC 가 각자 제출하면 시계가 빠른 PC 의 **옛 판**이 늦은 PC 의 **새 판**보다 나중으로 보여 번호가
+  되돌아간다. 번호는 `submitted_max` + 1 로만 오르므로(단조) 번호가 더 믿을 만한 순서다.
+- 새 표는 **두 곳에 등록한다** — 여기 `SPLIT_TABLES` 와 `scripts/split_store.py` 의 `OWNER_SQL`.
+  둘째를 빠뜨리면 이전 스크립트가 「가르는 규칙이 없는 표」로 멈춘다.
+
 ## split 모드의 한계 — 알고 쓰는 것 (2026-11-30)
 
 1. **부서 안에서 「한 줄」은 그것을 만든 PC 가 고친다.** 같은 부서라도 파일이 PC 마다 따로라
    D3b 가 D3a 의 줄을 고치면 0행이 되므로 **막고 안내한다**(위 ①②). 1차 초안·메모·장은 각자 자기
    파일에 **새로** 쌓이므로 서로 덮지 않고, 화면에서는 줄의 부서 칸으로 **한 부서로 묶여** 보인다.
    그래서 같은 부서의 두 사람이 **각자 쓰는** 일은 다 되고, **남이 쓴 줄을 고치는** 일만 그 PC 에서 한다:
-   - 그 주 부서 회의자료의 **제출·발행·부서 순서**는 그 회의 줄을 만든 PC(그 주에 화면을 먼저 연 PC)에서.
-     부장·스텝이 제출하는 업무 흐름과 맞지만, 다른 PC 가 먼저 열었으면 안내를 보고 그 PC 에서 눌러야 한다.
+   - **제출·「수정됨」은 S9(결정 ⑩-c)에서 풀렸다** — 상태를 새 줄로 쌓으므로 **부서의 어느 PC 에서나**
+     제출한다(`meeting_status`, 위 S9). 그 회의 줄의 **제목·부서 순서·start_mode** 는 여전히 그 줄을
+     만든 PC 에서 고친다(발행·종료는 공용 소유라 기획 PC 몫이다).
    - 남이 넣은 **장**의 한 줄 고치기·빼기·순서 바꾸기도 그 PC 에서. 내 장은 내가 고친다.
-   **S8 실측에서 사람이 볼 항목**이다 — 업무 흐름과 맞는지, 아니면 「제출 PC」를 따로 정할지.
 2. **같은 주·같은 부서 회의 줄이 둘 생기는 좁은 틈**이 남아 있다. 만들기 **직전에 한 번 받아오므로**
    (`studio.ensure_week_meetings` → `fetch_now`) 보통은 생기지 않지만, 두 PC 가 **같은 몇 초 안에**
    그 주 화면을 처음 열면 각자 자기 파일에 만든다. 그러면 `week_meetings` 가 둘을 돌려주고 공유회는
@@ -201,8 +219,12 @@ DEPT_ONLY = frozenset({
 #   `closure` (S4, 결정 ⑩-a) — 요청 줄은 부서 파일, 승인·보류는 공용 파일에 **새 줄**로 쌓인다.
 #   `block_transfer` (S4) — 이관 대장. 이관한 쪽이 자기 파일에 적고, 읽을 때 최신값이 현재 담당이다.
 #   `meeting`·`meeting_version`·`directive`·`app_setting` (S6, 결정 ⑩-b ㉯㉰) — 아래 `ROW_OWNED` 참고.
+#   `meeting_status` (S9, 결정 ⑩-c) — 부서 자료의 **제출·「수정됨」을 새 줄로** 쌓는다. 그 주 회의 줄은
+#     먼저 화면을 연 PC 의 파일에 있어 상태 칸을 고치면 0행이 되므로(㉯), 상태만 덧붙이기로 바꿔
+#     **부서의 어느 PC 에서나 제출**이 된다. `ROW_OWNED` 가 **아니다** — 덧붙이는 기록이라 가리지 않고
+#     둘 다 보여야 한다(`closure`·`block_transfer` 와 같다). 읽는 자리는 `studio.meeting_status()` 하나다.
 SPLIT_TABLES = ("alias", "report_item", "report_item_block", "closure", "block_transfer",
-                "meeting", "meeting_version", "directive", "app_setting")
+                "meeting", "meeting_version", "directive", "app_setting", "meeting_status")
 # 소유가 **줄마다** 갈리는 양쪽 표 (S6 — 결정 ⑩-b ㉯㉰)
 #   `meeting`·`meeting_version` — `owner_dept_id` 가 있는 회의(부서 자료)는 그 부서, 비어 있으면
 #     (공유회·팀장 회의) 공용. 발견 3(`report_item` 소유자 = 그 회의의 `owner_dept_id`)과 앞뒤가 맞는다.
@@ -991,7 +1013,8 @@ def install(engine) -> None:
 _orm_hooked = False
 
 
-_ROW_LABELS = {"meeting": "회의 줄", "meeting_version": "회의 판", "directive": "지시사항",
+_ROW_LABELS = {"meeting": "회의 줄", "meeting_version": "회의 판", "meeting_status": "제출 상태 줄",
+               "directive": "지시사항",
                "app_setting": "업무 설정", "report_item": "회의자료 장", "report_item_block": "장에 이은 이슈",
                "block": "이슈", "memo": "메모", "section": "주간 자료", "block_history": "주간 한 줄",
                "metric_value": "지표 값", "metric_def": "지표", "metric_table": "기간 표",
@@ -1005,11 +1028,11 @@ def _row_label(obj) -> str:
 
 
 def row_owner_of(connection, obj) -> str | None:
-    """소유가 줄마다 갈리는 표(`ROW_OWNED`)의 **그 줄** 주인 — 모르면 None (S6)."""
+    """**그 줄**의 주인 — 소유가 줄마다 갈리는 표(`ROW_OWNED`)와 `meeting_status`. 모르면 None (S6·S9)."""
     tbl = getattr(type(obj), "__tablename__", "")
     if tbl in ("meeting",):
         return meeting_owner(getattr(obj, "owner_dept_id", None))
-    if tbl == "meeting_version":
+    if tbl in ("meeting_version", "meeting_status"):         # 판·제출 상태 줄은 **그 회의의 주인** 것이다
         got = connection.exec_driver_sql(                   # 그 회의가 어느 부서 것인가(합침 뷰로 본다)
             "SELECT owner_dept_id FROM meeting WHERE id = ?", (getattr(obj, "meeting_id", None),)).first()
         return meeting_owner(got[0] if got else None)
