@@ -73,9 +73,23 @@ PUBLISH_RETRY_SEC = _int("MEETING_PUBLISH_RETRY_SEC", 60)       # 끊겨서 못 
 
 
 def publish_status() -> dict:
-    """화면·점검이 보는 「마지막 게시 시각」."""
+    """화면·점검이 보는 「마지막 게시 시각」(+ S5 「마지막으로 받은 시각」은 `["fetch"]`)."""
     from modules import store
     return store.publish_status()
+
+
+# ── 받아오기(결정 ⑩, M17 S5) ─
+# 게시 폴더에 올라온 **남의 판**을 로컬 사본으로 받아 한 파일(합본)로 모아 읽는다. 게시와 **별개**로 돈다 —
+# 올리지 않는 PC 도 남의 판은 읽어야 한다. 받은 사본·합본은 읽기 전용 파생물이라 지워도 다시 받으면 그만이다.
+FETCH = (cfg.value("MEETING_FETCH") or "on").strip().lower() not in ("off", "0", "false", "no")
+FETCH_SEC = _int("MEETING_FETCH_SEC", 60)           # 화면을 열지 않아도 이 주기로 한 번 본다
+FETCH_MIN_SEC = _int("MEETING_FETCH_MIN_SEC", 20)   # 화면을 열 때는 묶는다 — 이 간격 안이면 건너뛴다
+
+
+def fetch_status() -> dict:
+    """화면·점검이 보는 「마지막으로 받은 시각」."""
+    from modules import store
+    return store.fetch_status()
 
 
 # ── 저장(결정 ①) ─

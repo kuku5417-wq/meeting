@@ -33,7 +33,8 @@ DB_NAME = "meeting.db"
 STORE_SUBDIR = "store"              # 로컬에서 쓰는 소유자별 파일
 PUBLISH_SUBDIR = "published"        # 게시된 판(S3 에서 NAS 로 바뀐다)
 STORE_MAIN_NAME = "_main.db"        # 빈 닻 파일 — 표가 없고 ATTACH 를 걸기 위한 자리
-COMBINED_NAME = "_combined.db"      # 전체 검색용 합본(S6) — 파생물이라 지워도 다시 만든다
+FETCH_SUBDIR = "fetched"            # 받아온 **남의 게시본** 사본(S5) — 읽기 전용 파생물
+COMBINED_PREFIX = "_combined-"      # 합본(S5) — 파생물이라 지워도 다시 만든다. 이름에 **세대**가 붙는다
 PUBLISH_VERSIONS_SUBDIR = "versions"   # 게시된 판 보관(S3) — 게시할 때마다 직전 판이 쌓인다
 LOCK_SUBDIR = "locks"               # 편집 잠금 파일(S3, 발견 2) — 여러 PC 가 함께 보는 곳
 
@@ -223,9 +224,35 @@ def get_lock_dir() -> Path:
     return _ensure(get_data_dir() / LOCK_SUBDIR)
 
 
-def combined_db_path() -> Path:
-    """전체 검색용 합본 (S6) — 게시된 부서 파일을 모은 파생물."""
-    return get_store_dir() / COMBINED_NAME
+def get_fetch_dir() -> Path:
+    """받아온 **남의 게시본** 사본을 두는 폴더 (S5) — 로컬이고 **읽기 전용 파생물**이다.
+
+    깨지거나 지워져도 다시 받으면 그만이다(원본은 각자의 게시본). 그래서 백업·무결성 대상이 아니다.
+    """
+    return _ensure(get_store_dir() / FETCH_SUBDIR)
+
+
+def fetched_db_path(name: str) -> Path:
+    """받아온 남의 소유자 파일 하나 (S5) — 이름은 게시본과 같다(`shared`·`dept-D5`)."""
+    return get_fetch_dir() / f"{name}.db"
+
+
+def combined_db_path(gen: str) -> Path:
+    """받아온 판을 한 파일로 모은 **합본** (S5) — 게시된 소유자 파일을 모은 파생물.
+
+    이름에 **세대**(`gen`)가 붙는다: Windows 는 ATTACH 중인 파일을 덮어쓸 수 없어서
+    (실측: `os.replace` → PermissionError) 새 합본은 **새 이름**으로 만들고 연결이 그쪽으로 옮겨 간다.
+    옛 세대는 아무도 붙어 있지 않을 때 치운다(`modules.store.sweep_combined`).
+    """
+    return get_store_dir() / f"{COMBINED_PREFIX}{gen}.db"
+
+
+def combined_files() -> list[Path]:
+    """있는 합본 세대 파일 전부 — 옛 세대를 치울 때 쓴다(S5)."""
+    try:
+        return sorted(get_store_dir().glob(f"{COMBINED_PREFIX}*.db"))
+    except OSError:
+        return []
 
 
 def get_photo_dir() -> Path:
@@ -264,3 +291,5 @@ def invalidate_cache() -> None:
     """경로 캐시 무효화 (NAS 재연결·망 설정 변경 시 사용)."""
     _nas_base.cache_clear()
     _ensured.clear()
+    from modules import store
+    store.forget_cache()        # 경로가 바뀌면 합본 세대도 다시 본다(S5)

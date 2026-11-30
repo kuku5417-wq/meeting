@@ -648,6 +648,9 @@ def settings_sync(s: Session = Depends(get_session)):
             msg += f" · 미등록 표기 {rep_.relinked}건 연결"
     else:
         msg = f"동기화하지 못했습니다 — {rep_.reason}"
+    got = settings_svc.refetch_published()      # 결정 ⑩ S5 — 남의 게시본도 지금 받아온다
+    if got:
+        msg += f" · {got}"
     return RedirectResponse(f"/settings?msg={quote(msg)}#hulls", status_code=303)
 
 

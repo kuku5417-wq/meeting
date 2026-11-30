@@ -3430,9 +3430,11 @@ def t_store(c) -> None:
               and store.route_write('UPDATE report_item SET line=? WHERE report_item.id = ?').startswith("UPDATE dp.report_item")
               and store.route_write("DELETE FROM report_item_block WHERE x=1").startswith("DELETE FROM dp.report_item_block"),
               store.route_write("INSERT INTO alias (text) VALUES (?)"))
-        check("S2 — 소유자가 하나인 표와 읽기 문장은 그대로 둔다",
-              store.route_write("INSERT INTO block (id) VALUES (?)") == "INSERT INTO block (id) VALUES (?)"
-              and store.route_write("SELECT * FROM alias") == "SELECT * FROM alias"
+        check("S5 — 소유자가 하나인 표도 그 소유자 파일로 수식한다(합본이 붙으면 모든 표에 뷰가 생긴다)",
+              store.route_write("INSERT INTO block (id) VALUES (?)") == "INSERT INTO dp.block (id) VALUES (?)"
+              and store.route_write("INSERT INTO week (id) VALUES (?)") == "INSERT INTO co.week (id) VALUES (?)")
+        check("S2 — 읽기 문장과 이미 수식된 문장은 그대로 둔다",
+              store.route_write("SELECT * FROM alias") == "SELECT * FROM alias"
               and store.route_write("INSERT INTO co.alias (text) VALUES (?)") == "INSERT INTO co.alias (text) VALUES (?)")
         odd = ""
         try:
@@ -3557,8 +3559,9 @@ def t_store(c) -> None:
         check("S2 — 공용 소유자 PC 는 기준정보를 쓰고, 쓰는 파일이 공용 파일이다",
               store.may_write_masters() and store.own_schema() == store.SCHEMA_CO
               and store.dept_key() == "D3" and not store.may_write("D3"))
-        check("S2 — 전체 검색용 합본은 S6 — 자리만 있고 아직 붙이지 않는다",
-              store.combined_attachment() is None and paths.combined_db_path().name == paths.COMBINED_NAME)
+        check("S5 — 아직 받은 것이 없으면 합본을 붙이지 않는다(붙이는 것은 내 파일 둘뿐)",
+              store.combined_attachment() is None and len(store.read_attachments()) == 2
+              and paths.combined_db_path("20261130-120000").name == "_combined-20261130-120000.db")
         check("S2 — MEETING_DEPT 없는 공용 PC 도 부서 표가 있는 파일 하나는 붙인다(이름은 ASCII)",
               store.dept_file_name(store.SHARED) == "dept-none"
               and all(p.name.isascii() for _, p in store.attachments()), repr(store.attachments()))
@@ -4144,6 +4147,340 @@ def t_s4(c) -> None:
         paths.invalidate_cache()
 
 
+def t_s5(c) -> None:
+    """결정 ⑩ M17 S5 — 남의 게시본 받아오기 + 합본(읽기 전용) · 「마지막으로 받은 시각」.
+
+    S4 까지 split 모드는 자기 로컬 파일만 읽어 **부서 간에 서로가 보이지 않았다**. 여기서 두 PC(자재부 D3 ·
+    공용)를 임시 폴더에 차려 놓고, 한쪽이 게시한 것이 다른 쪽 화면에 보이는지를 본다.
+    두 PC 는 **소유자·쓰는 폴더를 바꿔 가며** 흉내 내고 게시 폴더는 함께 쓴다.
+    """
+    import shutil
+    import sqlite3
+    import tempfile as _tf
+
+    from sqlalchemy import text
+    from sqlalchemy.orm import Session as _Session
+
+    import config.paths as paths
+    from app import db as appdb
+    from app import models as m
+    from app.services import closure as cl
+    from app.services import db_guard
+    from app.services import settings_svc as sv
+    from app.services import writing as wr
+    from modules import store
+
+    BC = ("id, block_type, title, owner_department_id, created_week_id, status, body, row_version, origin, "
+          "draft_state, cause_text, action_text, decision_needed, important, due_event, alert_off_reason")
+
+    def blk(bid, title, dept="D3"):
+        return (f"INSERT INTO block ({BC}) VALUES ('{bid}','issue','{title}','{dept}','2026-W43','진행','',0,"
+                "'memo','none','','','',0,'','')")
+
+    # ── ① single 모드(기본) = 지금 그대로 — 받아오기·합본이 돌지 않는다 ──
+    check("S5 — single 모드는 받아오지 않는다(합본도 없고 붙이는 파일도 없다)",
+          store.fetch()["skipped"] and store.combined_attachment() is None
+          and not store.read_attachments() and "단독" in store.fetch_status()["text"],
+          repr(store.fetch_status()["text"]))
+    check("S5 — single 모드는 받아오기 스레드를 띄우지 않고 「지금 다시 읽기」도 조용하다",
+          store.start_fetcher() is False and sv.refetch_published() == "")
+    r = c.get("/settings")
+    check("S5 — 설정 화면에 「마지막으로 받은 시각」이 보인다(게시 시각 옆)",
+          r.status_code == 200 and "받아옴" in r.text and store.fetch_status()["text"] in r.text,
+          f"status {r.status_code}")
+
+    had = {k: os.environ.get(k) for k in ("MEETING_OWNER", "MEETING_DEPT", "MEETING_DATA_PATH",
+                                          "MEETING_STORE_PATH")}
+    tmp = Path(_tf.mkdtemp(prefix="meeting_fetch_"))
+    nas = tmp / "nas"                       # 게시 폴더(두 PC 가 함께 보는 곳)
+    engines = []
+
+    def be(owner, sub):
+        """그 PC 가 된다 — 소유자와 **쓰는 폴더**만 바꾼다(게시 폴더는 공유)."""
+        os.environ["MEETING_OWNER"] = owner
+        os.environ.pop("MEETING_DEPT", None)
+        os.environ["MEETING_STORE_PATH"] = str(tmp / sub)
+        os.environ["MEETING_DATA_PATH"] = str(nas)
+        paths.invalidate_cache()
+        store.prepare()
+
+    def engine():
+        e = appdb._make_engine(f"sqlite:///{paths.db_path().as_posix()}")
+        store.install(e)
+        engines.append(e)
+        return e
+
+    def other_published(name, bid, title, extra=""):
+        """남의 PC 가 게시한 것처럼 게시 폴더에 판 하나를 놓는다(부서 파일 사본 + 블록 하나)."""
+        q = paths.get_publish_dir() / f"{name}.db"
+        shutil.copyfile(paths.get_publish_dir() / "dept-D3.db", q)
+        con = sqlite3.connect(str(q))
+        try:
+            con.executescript(f"DELETE FROM block; DELETE FROM closure; {blk(bid, title)};{extra}")
+            con.commit()
+        finally:
+            con.close()
+        return q
+
+    try:
+        # ── ② 자재부(D3) PC — 자기 파일에 쓰고 게시한다 ──
+        be("D3", "pcA")
+        eA = engine()
+        with eA.begin() as cn:
+            cn.execute(text("INSERT INTO week (id, start_date, end_date) "
+                            "VALUES ('2026-W43','2026-10-19','2026-10-25')"))
+            cn.execute(text(blk("ISS-S5-D3", "자재부 이슈")))
+            cn.execute(text("INSERT INTO closure (block_id, action_text, requested_week_id, decision, created_at)"
+                            " VALUES ('ISS-S5-D3','교체했습니다','2026-W43','대기','2026-10-23T09:00:00')"))
+        pub = store.publish(force=True)
+        check("S5 — 자재부 PC 가 자기 판을 게시한다(S3 그대로)",
+              pub["ok"] and pub["published"] == ["dept-D3"], repr(pub))
+
+        # ── ③ 공용 PC — 받아오기 전에는 남의 블록이 보이지 않는다(S4 가 찾은 구멍) ──
+        be("공용", "pcB")
+        eB = engine()
+        with eB.begin() as cn:
+            cn.execute(text("INSERT INTO department (id,name,code,order_no) VALUES ('D3','자재부','MAT',30)"))
+        with eB.connect() as cn:
+            before = cn.execute(text("SELECT count(*) FROM block")).scalar()
+        got = store.fetch()
+        check("S5 — 게시 폴더에서 **남의** 판만 받는다(내 게시본은 받지 않는다 — 내 로컬 파일이 이긴다)",
+              got["ok"] and got["fetched"] == ["dept-D3"] and got["sources"] == 1
+              and [n for n, _ in store.published_others()] == ["dept-D3"], repr(got))
+        check("S5 — 받은 판을 한 파일(합본)로 모은다",
+              got["combined"] and got["gen"] and got["rows"] >= 2 and not got["dropped"]
+              and paths.combined_db_path(got["gen"]).exists(), repr(got))
+        check("S5 — 붙이는 파일은 늘 3개다(내 부서 + 공용 + 합본, ATTACH 한도 10)",
+              len(store.read_attachments()) == 3
+              and [s for s, _ in store.read_attachments()] == [store.SCHEMA_DP, store.SCHEMA_CO,
+                                                               store.SCHEMA_MIX],
+              repr(store.read_attachments()))
+        with eB.connect() as cn:            # **이미 열려 있던** 엔진이 새 합본으로 갈아탄다(대출 때 다시 붙는다)
+            joined = cn.execute(text("SELECT b.title, d.name FROM block b JOIN department d "
+                                     "ON d.id = b.owner_department_id")).all()
+        check("S5 — 한쪽에서 게시하면 다른 쪽 화면에 그 내용이 보인다(수식 없는 기존 SQL 그대로)",
+              before == 0 and joined == [("자재부 이슈", "자재부")], f"{before} / {joined}")
+        again = store.fetch()
+        check("S5 — 바뀐 것만 받는다(크기·시각이 같으면 건너뛴다)",
+              again["ok"] and again["skipped"] == ["dept-D3"] and not again["fetched"]
+              and not again["combined"], repr(again))
+
+        # ── ④ 종결 승인 — 요청은 부서 파일, 승인은 공용 파일(결정 ⑩-a)이 두 PC 사이에서 돈다 ──
+        with _Session(eB) as s:
+            pend = cl.rows(s, "ISS-S5-D3")
+            check("S5 종결 — 공용 PC 가 남의 부서 종결 요청을 본다(합본으로 읽는다)",
+                  len(pend) == 1 and pend[0].decision == "대기" and pend[0].action_text == "교체했습니다",
+                  repr([(x.decision, x.action_text) for x in pend]))
+        with eB.begin() as cn:              # 공용 PC 가 승인을 **새 줄**로 쌓고 이관 대장에도 적는다
+            cn.execute(text("INSERT INTO closure (block_id, action_text, requested_week_id, decision,"
+                            " decided_week_id, decided_at, created_at) VALUES ('ISS-S5-D3','교체했습니다',"
+                            "'2026-W43','승인','2026-W43','2026-10-23T10:00:00','2026-10-23T10:00:00')"))
+            cn.execute(text("INSERT INTO block_transfer (block_id, from_dept_id, to_dept_id, week_id, created_at)"
+                            " VALUES ('ISS-S5-D3','D3','D7','2026-W43','2026-10-23T10:05:00')"))
+        store.publish(force=True)
+        be("D3", "pcA")                     # 다시 자재부 PC — 공용 판을 받아온다
+        got3 = store.fetch()
+        eA2 = engine()
+        with _Session(eA2) as s:
+            last = cl.latest(s, "ISS-S5-D3")
+            seen = [x.decision for x in cl.rows(s, "ISS-S5-D3")]
+            b = s.get(m.Block, "ISS-S5-D3")
+            now_dept = wr.current_dept(s, b)
+        check("S5 종결 — 승인이 두 소유자 사이에서 맞게 읽힌다(요청=부서 파일 · 승인=공용 파일, 최신 결정)",
+              got3["fetched"] == ["shared"] and seen == ["대기", "승인"] and last.decision == "승인",
+              f"{got3['fetched']} / {seen}")
+        check("S5 이관 — 이관 대장이 두 소유자 사이에서 맞게 읽힌다(블록 칸은 그대로, 최신값이 현재 담당)",
+              now_dept == "D7" and b.owner_department_id == "D3", f"{now_dept} / {b.owner_department_id}")
+
+        # ── ④-b 밴드는 **둘 이상일 때 가르기 위한 것**이다(실측으로 잡은 두 가지) ──
+        with _Session(eA2) as s:
+            wk = s.get(m.Week, "2026-W43")
+            wk_seen = (wk.id, wk.start_date.isoformat()) if wk is not None else None
+            mt = m.Meeting(week_id="2026-W43", kind="dept", title="부서 회의자료", owner_dept_id="D3")
+            s.add(mt)
+            s.commit()
+            mid = mt.id
+            same = s.get(m.Meeting, mid)
+            same.title = "고친 제목"
+            s.commit()
+        check("S5 — 글자 PK 에는 밴드를 더하지 않는다(week '2026-W43' 이 그대로 읽힌다)",
+              wk_seen == ("2026-W43", "2026-10-19"), repr(wk_seen))
+        check("S5 — 한 파일에만 있는 표는 밴드 없이 보인다(합본이 붙어도 읽은 id 로 고칠 수 있다)",
+              sqlite3.connect(str(paths.owner_db_path("shared"))).execute(
+                  "SELECT title FROM meeting WHERE id=?", (mid,)).fetchone()[0] == "고친 제목",
+              f"id {mid}")
+
+        # ── ⑤ 합본은 읽기 전용이다 — 두 겹으로 막는다 ──
+        routed = [store.route_write(f"INSERT INTO {t} (id) VALUES (1)")
+                  for t in sorted(appdb.Base.metadata.tables)]
+        check("S5 — 어떤 표에 쓰는 문장도 합본을 가리키지 않는다(수식은 내 소유자 파일로만)",
+              not any(f"{store.SCHEMA_MIX}." in q for q in routed)
+              and all(q.startswith(("INSERT INTO dp.", "INSERT INTO co.")) for q in routed),
+              repr([q for q in routed if store.SCHEMA_MIX in q][:2]))
+        ro = ""
+        raw = eA2.raw_connection()
+        try:                                # 가드를 비껴 드라이버로 직접 써 본다 — SQLite 가 막아야 한다
+            raw.driver_connection.execute(f"INSERT INTO {store.SCHEMA_MIX}.week (id, start_date, end_date)"
+                                          " VALUES ('X','2026-01-01','2026-01-02')")
+        except Exception as e:  # noqa: BLE001 — sqlite3.OperationalError(readonly)
+            ro = str(e)
+        finally:
+            raw.close()
+        check("S5 — 합본에는 SQLite 가 쓰기를 막는다(file:…?mode=ro 로 붙인다)", "readonly" in ro, ro[:80])
+        mix_before = paths.combined_db_path(store.current_gen()).stat().st_mtime_ns
+        with eA2.begin() as cn:             # 쓰기는 내 파일로 간다 — 합본은 그대로다
+            cn.execute(text(blk("ISS-S5-D3b", "자재부 이슈 둘")))
+        check("S5 — 합본이 붙어 있어도 쓰기는 내 소유자 파일로 간다(합본은 그대로)",
+              sqlite3.connect(str(paths.owner_db_path("dept-D3"))).execute(
+                  "SELECT count(*) FROM block").fetchone()[0] == 2
+              and paths.combined_db_path(store.current_gen()).stat().st_mtime_ns == mix_before)
+        check("S5 — 백업·무결성 대상에는 합본이 들지 않는다(파생물이라 지켜야 할 것이 없다)",
+              len(db_guard.guarded_files()) == 2
+              and not any(p.name.startswith(paths.COMBINED_PREFIX) for p in db_guard.guarded_files()),
+              repr([p.name for p in db_guard.guarded_files()]))
+
+        # ── ⑥ 내 것이 이긴다 — 남이 내 블록의 낡은 사본을 올렸다 ──
+        other_published("dept-D9", "ISS-S5-D3", "남의 낡은 사본")
+        store.fetch()
+        eA3 = engine()
+        with eA3.connect() as cn:
+            titles = dict(cn.execute(text("SELECT id, title FROM block")).all())
+        check("S5 — 같은 줄이 내 파일과 합본에 다 있으면 **내 파일** 쪽을 쓴다(내가 소유자다)",
+              titles.get("ISS-S5-D3") == "자재부 이슈", repr(titles))
+
+        # ── ⑦ 소유자 파일이 12개 넘어도 ATTACH 한도에 걸리지 않는다(결정 ⑩-b 전제) ──
+        for i in range(1, 13):
+            other_published(f"dept-P{i:02d}", f"ISS-S5-P{i:02d}", f"남의 판 {i}")
+        many = store.fetch()
+        eA4 = engine()
+        with eA4.connect() as cn:
+            n_blk = cn.execute(text("SELECT count(*) FROM block")).scalar()
+        check("S5 — 소유자 파일이 12개 이상이어도 합본 하나로 모아 ATTACH 3개로 읽는다",
+              many["ok"] and many["sources"] >= 14 and len(store.read_attachments()) == 3 and n_blk >= 14,
+              f"판 {many['sources']} · 붙임 {len(store.read_attachments())} · 블록 {n_blk}")
+
+        # ── ⑧ 받다 끊기거나 깨진 판이 와도 **직전에 받은 것**으로 화면이 뜬다 ──
+        gen_before = store.current_gen()
+        (paths.get_publish_dir() / "dept-BAD.db").write_bytes(b"not a database at all")
+        bad = store.fetch()
+        with engine().connect() as cn:
+            still = cn.execute(text("SELECT count(*) FROM block")).scalar()
+        check("S5 — 깨진 게시본은 바꿔치지 않고 사유만 남긴다(직전에 받은 것으로 화면이 뜬다)",
+              not bad["ok"] and bad["failed"][0]["name"] == "dept-BAD"
+              and store.current_gen() == gen_before and still == n_blk
+              and not paths.fetched_db_path("dept-BAD").exists(), repr(bad["failed"]))
+        check("S5 — 실패한 판은 기록하지 않아 다음에 저절로 다시 받는다",
+              "dept-BAD" not in (store.read_fetch_state().get("files") or {}))
+        (paths.get_publish_dir() / "dept-BAD.db").unlink()
+        os.environ["MEETING_DATA_PATH"] = str(tmp / "nas-끊김")      # 게시 폴더가 안 보인다
+        paths.invalidate_cache()
+        off = store.fetch()
+        with engine().connect() as cn:
+            offline = cn.execute(text("SELECT count(*) FROM block")).scalar()
+        check("S5 — 게시 폴더에 못 붙어도 직전에 받은 합본으로 화면이 뜬다",
+              off["ok"] and not off["fetched"] and off["sources"] >= 14 and offline == n_blk,
+              f"{off['sources']} / {offline}")
+        os.environ["MEETING_DATA_PATH"] = str(nas)
+        paths.invalidate_cache()
+
+        # ── ⑨ 화면에 보여 줄 「마지막으로 받은 시각」 · 옛 세대 치우기 ──
+        st = store.fetch_status()
+        check("S5 — 화면에 보여 줄 「마지막으로 받은 시각」이 있다(남의 판 개수와 함께)",
+              "마지막으로 받음" in st["text"] and st["at"] and st["sources"] >= 14
+              and st["gen"] == store.current_gen() and st["on"], repr(st["text"]))
+        check("S5 — 설정 화면 「지금 다시 읽기」가 남의 판을 받아 한 줄로 알려 준다",
+              "남의 판" in sv.refetch_published(), repr(sv.refetch_published()))
+        check("S5 — 합본 세대는 하나만 남는다(옛 세대는 치운다 — 붙어 있으면 다음 기회에)",
+              len([q for q in paths.combined_files() if q.suffix == ".db"]) <= len(engines) + 1
+              and paths.combined_db_path(store.current_gen()).exists(),
+              repr([q.name for q in paths.combined_files()]))
+        dup = other_published("dept-Z9", "ISS-S5-P01", "번호 겹친 판")   # 남의 판끼리 번호가 겹쳤다
+        check("S5 — 남의 판끼리 번호가 겹치면 센다(화면 한 줄에 함께 보여 준다)",
+              store.fetch()["dropped"] >= 1 and "겹쳐" in store.fetch_status()["text"],
+              repr(store.fetch_status()["text"]))
+        dup.unlink()
+        # 게시본이 사라져도 **받아 둔 사본은 남는다**(끊긴 것인지 지운 것인지 구분할 수 없어 옛 판을 계속 보여 준다).
+        # 그래서 치울 때는 사본까지 지우고 다시 모은다.
+        paths.fetched_db_path("dept-Z9").unlink()
+        cleaned = store.fetch(force=True)
+        check("S5 — 받아 둔 사본을 치우면 합본에서도 빠진다(게시본이 사라져도 사본은 남는다)",
+              not cleaned["dropped"] and "dept-Z9" not in (store.read_fetch_state().get("files") or {}),
+              repr(cleaned["drops"]))
+
+        # ── ⑩ 리뷰 반영 — 누가 이기나·양쪽 표는 가리지 않는다·없는 세대·대소문자 ──
+        # 부서 PC 의 로컬 `shared.db` 는 공용 표의 **정본이 아니다**(단독 모드 사본·시드·OPEN_SHARED 로 쓴 줄).
+        # 그걸 「내 것」으로 보면 낡은 로컬 줄이 공용 PC 가 고친 줄을 가린다(store-reviewer 필수 1).
+        sqlite3.connect(str(paths.owner_db_path("shared"))).executescript(
+            "INSERT INTO department (id,name,code,order_no) VALUES ('D3','옛 이름','OLD',30);")
+        ri = ("INSERT INTO report_item (id, meeting_id, kind, line, tag_on, form, order_no, src, created_at,"
+              " free_on, objects_json, prev_json, free_rev) VALUES "
+              "(7,1,'single','남의 장',1,'card',10,'','2026-10-23T09:00:00',0,'','',0);"
+              "INSERT INTO report_item_block (item_id, block_id, order_no) VALUES (7,'ISS-S5-Y9',0);")
+        other_published("dept-Y9", "ISS-S5-Y9", "남의 판 Y", extra=ri + (
+            "INSERT INTO closure (id, block_id, action_text, requested_week_id, decision, created_at)"
+            " VALUES (1,'ISS-S5-Y9','조치','2026-W43','대기','2026-10-23T09:00:00');"))
+        rep = store.fetch()
+        eA5 = engine()
+        with eA5.connect() as cn:
+            dname = cn.execute(text("SELECT name FROM department WHERE id='D3'")).scalar()
+            n_cl = cn.execute(text("SELECT count(*) FROM closure")).scalar()
+            pairs = cn.execute(text("SELECT i.line, b.block_id FROM report_item i "
+                                    "JOIN report_item_block b ON b.item_id = i.id")).all()
+        check("S5 — 내가 소유자가 **아닌** 표는 소유자의 게시본이 이긴다(낡은 로컬 줄이 가리지 않는다)",
+              dname == "자재부" and not store.owns_table("department") and store.owns_table("block"),
+              repr(dname))
+        check("S5 — 양쪽에 나뉘는 표는 두 소유자 파일의 번호가 겹쳐도 **둘 다 보인다**(승인이 사라지지 않는다)",
+              n_cl == 3 and not rep["dropped"], f"{n_cl}줄 / 가려진 {rep['dropped']} / {rep['drops']}")
+        check("S5 — 합본의 회의자료 장과 그 장의 블록이 밴드와 함께 이어진다",
+              ("남의 장", "ISS-S5-Y9") in pairs, repr(pairs))
+        # 별칭은 양쪽이 더하고 읽을 때 접는다(docs/10 2장) — 호선 범위가 같은 중복은 합본에서 접히고,
+        # 그것은 **경고가 아니다**(`folded`). 호선 범위가 빈 중복은 SQLite 가 NULL 을 서로 다르게 보아 둘 다 남는다.
+        for n, t_ in (("dept-W1", "별칭 하나"), ("dept-W2", "별칭 둘")):
+            other_published(n, f"ISS-S5-{n[-2:]}", t_, extra=(
+                "INSERT INTO alias (id, text, target_kind, target_id, scope_hull_id, source)"
+                " VALUES (5,'DG2','equipment','EQ-1','SN2501','seed');"))
+        rep2 = store.fetch()
+        check("S5 — 같은 별칭이 여러 파일에 있으면 설계대로 접힌다(가려진 줄 경고에 들지 않는다)",
+              rep2["folded"] >= 1 and not rep2["dropped"], f"접힘 {rep2['folded']} / 가려짐 {rep2['dropped']}")
+        missing = paths.combined_db_path("없는세대")
+        raw2 = engine().raw_connection()
+        try:
+            ro_ok = store._attach_combined(raw2.driver_connection.cursor(), missing)
+        finally:
+            raw2.close()
+        check("S5 — 없는 합본 세대는 **빈 파일을 만들지 않고** 그냥 넘어간다(연결이 빈 합본으로 굳지 않는다)",
+              ro_ok is False and not missing.exists(), str(missing))
+        check("S5 — 세대는 붙인 파일에서 뽑는다(받아오기와 경쟁해도 옛 세대를 최신으로 적지 않는다)",
+              store.gen_of(paths.combined_db_path("20261130-120000")) == "20261130-120000"
+              and store.gen_of(Path("other.db")) == "")
+        odd = ""
+        try:
+            store.prepare_statement("INSERT INTO HULL (id) VALUES ('SN9999')")
+        except store.StoreReadOnly as e:
+            odd = str(e)
+        check("S5 — 표 이름의 대소문자를 가리지 않는다(대문자로 써도 기준정보 보호가 걸린다)",
+              "읽기만" in odd
+              and store.route_write("INSERT INTO BLOCK (id) VALUES (1)") == "INSERT INTO dp.BLOCK (id) VALUES (1)",
+              odd[:60])
+        shutil.copyfile(paths.owner_db_path("dept-D3"), paths.fetched_db_path("dept-D3"))
+        stale = store.read_fetch_state()
+        stale.setdefault("files", {})["dept-D3"] = {"at": "2026-10-23T09:00:00", "stamp": []}
+        store._write_fetch_state(stale)
+        store.fetch()
+        check("S5 — 소유자를 바꾼 PC 에 남은 **내 이름의 옛 사본**은 합본에 넣지 않는다",
+              "dept-D3" not in (store.read_fetch_state().get("files") or {}),
+              repr(sorted(store.read_fetch_state().get("files") or {})))
+    finally:
+        for e in engines:
+            e.dispose()
+        for k, v in had.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        paths.invalidate_cache()
+
+
 def t_llm_c(c) -> None:
     t_llm()
 
@@ -4152,7 +4489,7 @@ def t_llm_c(c) -> None:
 GROUPS = (t_masters_api, t_hub, t_llm_c, t_write_flow, t_carry, t_photos, t_metrics, t_meeting, t_export,
           t_knowledge, t_save_and_extract,          # 블록 ID 를 새로 쓰므로 뒤쪽에
           t_unregistered, t_dashboard_report, t_settings, t_central, t_m9, t_m10, t_m11, t_m12, t_m13, t_f16_f21, t_events, t_storage, t_nas, t_free, t_free_link, t_free_scope, t_free_merge, t_free_adopt, t_edit_lock, t_free_ppt,
-          t_store, t_publish, t_s4)   # M17 S2·S3·S4 — 임시 폴더에 제 파일을 만들어 쓰므로 맨 뒤에
+          t_store, t_publish, t_s4, t_s5)   # M17 S2·S3·S4·S5 — 임시 폴더에 제 파일을 만들어 쓰므로 맨 뒤에
 
 
 def main() -> int:

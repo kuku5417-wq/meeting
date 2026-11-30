@@ -71,6 +71,24 @@ def update_departments(s: Session, rows: list[DeptRow]) -> list[str]:
     return []
 
 
+def refetch_published() -> str:
+    """설정 화면 「지금 다시 읽기」 — **남의 게시본**을 지금 받아온다(결정 ⑩ M17 S5).
+
+    돌려주는 것은 화면에 붙일 한국어 한 줄이고, single 모드면 빈 문자열이다(받아올 남의 판이 없다).
+    실패해도 예외를 올리지 않는다 — 직전에 받은 합본으로 화면은 그대로 뜬다.
+    """
+    from modules import store
+    if not store.is_split():
+        return ""
+    r = store.fetch()
+    if r["failed"]:
+        bad = r["failed"][0]
+        return f"남의 판을 다 받지 못했습니다 — {bad['name']}: {bad['reason']}"
+    if r["fetched"]:
+        return f"남의 판 {len(r['fetched'])}개를 받았습니다(모두 {r['sources']}개)"
+    return f"남의 판은 바뀐 것이 없습니다(모두 {r['sources']}개)"
+
+
 def usage(s: Session) -> dict[str, int]:
     """부서별 블록 수 — 표에 「기록 n건」으로 보여 준다(이름을 바꿔도 기록은 그대로라는 안내)."""
     return dict(s.execute(select(m.Block.owner_department_id, func.count()).group_by(m.Block.owner_department_id)).all())

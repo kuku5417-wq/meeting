@@ -15,6 +15,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app import settings
+from modules import store      # 전환 지점 — 저장 소유자(결정 ⑩). app 을 import 하지 않으므로 순환이 없다
 
 
 class Base(DeclarativeBase):
@@ -23,8 +24,12 @@ class Base(DeclarativeBase):
 
 def _make_engine(url: str) -> Engine:
     if url.startswith("sqlite"):
-        from modules import store
-        eng = create_engine(url, connect_args={"check_same_thread": False})
+        args: dict = {"check_same_thread": False}
+        # 결정 ⑩ S5 — 합본(남의 게시본)을 `file:…?mode=ro` 로 붙여 **SQLite 가 쓰기를 막게** 한다.
+        # URI 를 쓰려면 연결을 열 때 켜 두어야 한다. 보통 경로는 URI 모드에서도 그대로 열린다(실측).
+        if store.is_split():
+            args["uri"] = True
+        eng = create_engine(url, connect_args=args)
 
         @event.listens_for(eng, "connect")
         def _fk_on(dbapi_conn, _rec):  # noqa: ANN001
@@ -47,8 +52,7 @@ engine = _make_engine(settings.database_url())
 
 # 결정 ⑩ — 소유자별 파일 배선(ATTACH · 합침 뷰 · 쓰기 라우팅). single 모드면 아무것도 하지 않는다.
 if settings.database_url().startswith("sqlite"):
-    from modules import store as _store
-    _store.install(engine)
+    store.install(engine)
 
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
@@ -158,7 +162,12 @@ def _add_missing_columns(eng: Engine | None = None) -> None:
 
 
 def get_session() -> Iterator[Session]:
-    """FastAPI 의존성 — 요청당 세션 1개."""
+    """FastAPI 의존성 — 요청당 세션 1개.
+
+    결정 ⑩ S5 — 화면을 열 때 **남의 게시본을 받아올 때가 됐는지** 배경 스레드를 깨운다.
+    여기서 기다리지 않는다(이벤트 하나만 올린다) — 받아오기는 배경에서 돌고, 너무 잦으면 묶인다.
+    """
+    store.fetch_soon()
     s = SessionLocal()
     try:
         yield s
