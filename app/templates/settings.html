@@ -100,6 +100,8 @@
     </form>
     {% endif %}
     {% endif %}
+    <div class="row"><span class="small muted">게시</span><strong>{{ publish.text }}</strong>
+      {% if publish.pending %}<span class="small muted">{{ publish.dir }}</span>{% endif %}</div>
   </section>
 
   <section class="panel" id="alerts" aria-labelledby="alH">

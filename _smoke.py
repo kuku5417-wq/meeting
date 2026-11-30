@@ -38,7 +38,7 @@ def check(name: str, cond: bool, detail: str = "") -> None:
 # docs/03 §3 의 테이블 전체 — 모델을 바꾸면 문서와 이 목록을 함께 고친다.
 EXPECTED_TABLES = {
     "department", "person", "week", "section", "memo", "block", "section_block", "block_history", "block_event",
-    "source_span", "ai_field_log", "closure", "block_tag", "block_table",
+    "source_span", "ai_field_log", "closure", "block_transfer", "block_tag", "block_table",
     "photo", "photo_link", "annotation", "marker",
     "metric_def", "metric_value",
     "meeting", "meeting_comment", "meeting_candidate", "report_item", "report_item_block", "meeting_version", "directive", "import_job", "import_piece", "app_setting", "metric_table", "metric_cell",
@@ -2008,12 +2008,22 @@ def t_meeting(c) -> None:
     with SessionLocal() as s:
         card = s.scalars(select(m.CaseCard).where(m.CaseCard.block_id == "PRB-2026-0001")).first()
         b = s.get(m.Block, "PRB-2026-0001")
-        cl = s.get(m.Closure, cid)
+        from app.services import closure as _cl
+        last = _cl.latest(s, "PRB-2026-0001")
         check("종결 승인 → 사례 카드(증상·원인·조치)", card is not None and card.id == "CASE-0001"
               and card.cause_text == "조사 중" and card.action_text.startswith("메카니컬씰")
               and card.installed_equipment_id == "EQ-SN2514-CP-03", repr(card and (card.symptom_text, card.cause_text)))
-        check("승인 → 블록 종결·closure 승인·이력", b.status == "종결" and cl.decision == "승인"
-              and co.history(s, b.id)[-1].note.startswith("회의 종결 승인"))
+        # 결정 ⑩-a — 요청 줄은 그대로 두고 승인이 **새 줄**로 쌓인다(요청=부서 파일 / 승인=공용 파일)
+        check("승인 → 블록 종결·closure 승인·이력", b.status == "종결" and _cl.decision_of(s, b.id) == "승인"
+              and co.history(s, b.id)[-1].note.startswith("회의 종결 승인"), repr(_cl.decision_of(s, b.id)))
+        req = [x for x in _cl.rows(s, b.id) if x.decision == "대기"]
+        check("S4 — 승인은 요청 줄을 고치지 않고 새 줄로 쌓인다(두 파일로 갈려도 사라지지 않는다)",
+              len(_cl.rows(s, b.id)) == 2 and len(req) == 1 and req[0].id == cid
+              and last.decision == "승인" and last.decided_week_id and last.id != cid,
+              repr([(x.id, x.decision) for x in _cl.rows(s, b.id)]))
+        check("S4 — 요청을 기다리는 목록에서는 빠진다(최신 줄만 본다)",
+              all(x.block_id != "PRB-2026-0001" for x in _cl.open_requests(s))
+              and _cl.pending(s, "PRB-2026-0001") is None)
     check("승인 뒤 홈으로 · 안내", "사례 카드 CASE-0001" in r.text)
     r = c.post(f"/closures/{cid}/approve", data={}, follow_redirects=False)
     check("같은 요청 두 번 승인 → 거부", "err=" in r.headers["location"])
@@ -2041,8 +2051,9 @@ def t_meeting(c) -> None:
     c.post(f"/closures/{cid3}/hold", data={"reason": "측정 데이터 부족"})
     with SessionLocal() as s:
         b = s.get(m.Block, "ISS-2026-0099")
-        check("보류 → 블록 진행·closure 보류·이력 사유", b.status == "진행" and s.get(m.Closure, cid3).decision == "보류"
-              and co.history(s, b.id)[-1].note == "회의 보류 — 측정 데이터 부족")
+        from app.services import closure as _cl2
+        check("보류 → 블록 진행·closure 보류·이력 사유", b.status == "진행" and _cl2.decision_of(s, b.id) == "보류"
+              and co.history(s, b.id)[-1].note == "회의 보류 — 측정 데이터 부족", repr(_cl2.decision_of(s, b.id)))
 
     # 회의 중 바로 등록 → 다음 주 그 부서 회의자료 후보
     r = c.post(f"/api/run/{share_id}/register", json={"title": "SN2512 발전기 No.1 기동 지연 확인", "dept_id": "D2"})
@@ -3035,7 +3046,12 @@ def t_m12(c) -> None:
             n_card = ss.scalar(select(func.count()).select_from(m.CaseCard).where(m.CaseCard.block_id == bid))
             st_ = ss.get(m.Block, bid).status
             dec = ss.scalar(select(m.Closure.decision).where(m.Closure.block_id == bid).order_by(m.Closure.id.desc()))
+            # 결정 ⑩-a — 되돌리기는 결정 줄을 **지운다**. 쌓아 두면 회의자료의 「이번 주 종결」과
+            # 종결 수가 되돌린 이슈를 계속 센다(`studio` 는 decision='승인' + decided_week_id 로 읽는다).
+            left = ss.scalar(select(func.count()).select_from(m.Closure).where(
+                m.Closure.block_id == bid, m.Closure.decision == "승인"))
         check("M12 — 되돌리기 → 사례 카드 지움·종결 요청 상태", n_card == 0 and st_ == "종결요청" and dec == "대기", f"{n_card} {st_} {dec}")
+        check("S4 — 되돌리면 회의자료가 보는 승인 줄도 사라진다(「이번 주 종결」에 남지 않는다)", left == 0, repr(left))
         c.post(f"/api/run/{sid}/record", json={"block_id": bid, "close": "hold", "comment": "재시운전 결과 보고 뒤"})
         with SessionLocal() as ss:
             st_ = ss.get(m.Block, bid).status
@@ -3468,13 +3484,19 @@ def t_store(c) -> None:
             n = s.query(m.Alias).count()
             texts = sorted(x.text for x in s.query(m.Alias))
         check("S2 — 합침 뷰가 두 파일의 줄을 한 표처럼 보여 준다", n == 2 and texts == ["CP", "DG2"], f"{n} {texts}")
-        # 정수 PK 는 파일마다 1 부터 늘어나 겹친다 — 합침 뷰가 남의 파일 줄에 밴드를 더해 갈라 둔다(S4 가 ID 규칙으로 대신한다)
+        # S4 — 새 정수 PK 는 **소유자마다 다른 띠**에서 뽑는다(파일마다 1 부터 늘어 겹치던 것, S2 인계)
+        mine_id = sqlite3.connect(dp_path).execute("SELECT id FROM alias").fetchone()[0]
+        check("S4 — 새 정수 PK 는 소유자 띠 안에서 받는다(두 PC 가 같은 번호를 쓰지 않는다)",
+              store.pk_base() < mine_id < store.pk_base() + store.PK_BAND
+              and store.band_index("D3") != store.band_index("D4") != store.band_index(store.SHARED)
+              and store.PK_BAND > store.ID_BAND * 100, f"{mine_id} / 띠 {store.band_index('D3')}")
+        # 옛 파일(S4 앞에 만든 것·S5 가 가른 것)에는 작은 id 가 남아 있다 — 합침 뷰의 밴드가 그 둘을 갈라 둔다
         sqlite3.connect(co_path).executescript(
             "INSERT INTO alias (id, text, target_kind, target_id, source) VALUES (1, 'DUP', 'equipment', 'EQ-3', 'seed');")
         with _Session(eng) as s:
             rows = {x.id: x.text for x in s.query(m.Alias)}
-        check("S2 — 두 파일의 id 가 겹쳐도 합침 뷰에서 갈라져 보인다(한 줄로 접히지 않는다)",
-              len(rows) == 3 and rows.get(1) == "DG2" and rows.get(1 + store.ID_BAND * 2) == "DUP", repr(rows))
+        check("S2 — 두 파일의 옛 id 가 겹쳐도 합침 뷰에서 갈라져 보인다(한 줄로 접히지 않는다)",
+              len(rows) == 3 and rows.get(mine_id) == "DG2" and rows.get(1 + store.ID_BAND * 2) == "DUP", repr(rows))
         stale = ""
         try:                                          # 남의 줄을 고치려 하면 내 줄을 덮지 않고 0행 → 바로 드러난다
             with _Session(eng) as s:
@@ -3483,9 +3505,10 @@ def t_store(c) -> None:
                 s.commit()
         except Exception as e:  # noqa: BLE001 — StaleDataError(0행)
             stale = type(e).__name__
-        check("S2 — 남의 파일 줄을 고치면 같은 id 의 내 줄을 덮지 않고 0행으로 드러난다(S4 에서 「요청」으로 안내)",
+        check("S2 — 남의 파일 줄을 고치면 같은 id 의 내 줄을 덮지 않고 0행으로 드러난다",
               stale == "StaleDataError"
-              and sqlite3.connect(dp_path).execute("SELECT target_id FROM alias WHERE id=1").fetchone()[0] == "EQ-1",
+              and sqlite3.connect(dp_path).execute(
+                  f"SELECT target_id FROM alias WHERE id={mine_id}").fetchone()[0] == "EQ-1",
               stale)
 
         # ── ⑥ 발견 1 — 기준정보는 공용 소유자 PC 한 대만 ──
@@ -3687,7 +3710,7 @@ def t_publish(c) -> None:
         nver = len(list(vdir.glob(f"{name}-*.db")))
         real_replace = store.os.replace
         def _no_replace(a, b):
-            if str(a).endswith(".db.tmp"):
+            if str(a).endswith(".tmp") and ".db." in str(a):    # S4 에서 .tmp 이름에 차례 토큰이 붙었다
                 raise OSError("이름 바꾸기 실패 흉내(남이 파일을 열고 있는 상황)")
             return real_replace(a, b)
         store.os.replace = _no_replace
@@ -3741,6 +3764,343 @@ def t_publish(c) -> None:
         paths.invalidate_cache()
 
 
+def t_s4(c) -> None:
+    """결정 ⑩ M17 S4 — ID 에 소유자 코드 · 남의 것은 「요청」 · 이관 대장 · 쓰기 차례 · 종결 승인 새 줄.
+
+    single 모드(기본)에서 볼 것(이관 대장·설정 화면)을 먼저 보고, 나머지는 임시 폴더에 split 모드를
+    차려 놓고 본다. 두 PC 는 **소유자를 바꿔 가며** 흉내 낸다 — 붙는 파일은 그대로고 쓰는 파일만 바뀐다.
+    """
+    import json
+    import sqlite3
+    import tempfile as _tf
+    import time
+    from datetime import datetime as _dt
+    from datetime import timedelta as _td
+
+    from sqlalchemy import select, text
+    from sqlalchemy.orm import Session as _Session
+
+    import config.paths as paths
+    from app.db import SessionLocal
+    from app import db as appdb
+    from app import models as m
+    from app.services import closure as cl
+    from app.services import promotion as pr
+    from app.services import writing as wr
+    from modules import store
+
+    # ── ① 이관 대장 — 행을 옮기지 않고 대장에 쌓는다(single 모드에서도 같다) ──
+    with SessionLocal() as s:
+        b = s.get(m.Block, "ISS-2026-0001")              # t_write_flow 에서 D3 → D5 로 이관한 블록
+        led = wr.transfers(s, b.id)
+        check("S4 이관 — 이관할 때 대장에 한 줄 쌓인다(쓰기 지점마다 부르지 않아도)",
+              len(led) >= 1 and led[-1].to_dept_id == "D5" and led[-1].from_dept_id == "D3"
+              and led[-1].block_id == "ISS-2026-0001", repr([(x.from_dept_id, x.to_dept_id) for x in led]))
+        check("S4 이관 — ID 는 그대로이고 현재 담당은 대장의 최신값이다(원칙 8)",
+              b.id == "ISS-2026-0001" and wr.current_dept(s, b) == "D5" == b.owner_department_id)
+        s.add(m.BlockTransfer(block_id=b.id, from_dept_id="D5", to_dept_id="D7"))   # 남의 PC 가 올린 이관
+        s.commit()
+        check("S4 이관 — 블록 줄을 고치지 못해도(남의 파일) 대장의 최신값이 현재 담당이다",
+              wr.current_dept(s, b) == "D7" and b.owner_department_id == "D5", wr.current_dept(s, b))
+        s.delete(wr.transfers(s, b.id)[-1])              # 뒤 검사에 영향이 가지 않게 되돌린다
+        s.commit()
+        check("S4 이관 — 되돌리면 다시 블록 칸을 본다", wr.current_dept(s, b) == "D5")
+
+    # ── ①-b 결정 ⑩-a **앞에 쌓인 한 줄**(요청 + 결정)을 되돌려도 조치 내용이 남는다 ──
+    # 운영 DB·시연 데이터가 그 모양이다(승인이 요청 줄을 고쳐 썼다). 지우면 조치 내용·요청자가 사라지고
+    # 블록이 갇힌다(다시 승인도, 다시 요청도 못 한다 — 2026-11-30 두 번째 리뷰 지적).
+    from app.services import run as rn
+    with SessionLocal() as s:
+        old_row = m.Closure(block_id="ISS-2026-0001", action_text="옛 방식 조치", requested_week_id="2026-W43",
+                            decision="승인", decided_week_id="2026-W43", decided_at=_dt.now(),
+                            created_at=_dt.now() + _td(hours=1))
+        s.add(old_row)
+        s.commit()
+        rn.undo_close(s, "ISS-2026-0001", "2026-W43")
+        s.commit()
+        back = cl.latest(s, "ISS-2026-0001")
+        check("S4 종결 — 옛 한 줄(요청+결정)을 되돌리면 지우지 않고 「대기」로 되돌린다(조치 내용이 남는다)",
+              back is not None and back.id == old_row.id and back.decision == "대기"
+              and back.action_text == "옛 방식 조치" and back.decided_week_id is None
+              and cl.pending(s, "ISS-2026-0001") is not None,
+              repr(back and (back.decision, back.action_text)))
+        s.delete(back)                      # 뒤 검사에 영향이 가지 않게 치운다
+        s.get(m.Block, "ISS-2026-0001").status = "진행"
+        s.commit()
+
+    # ── ② 설정 화면에 마지막 게시 시각 한 줄 ──
+    r = c.get("/settings")
+    check("S4 — 설정 화면에 마지막 게시 시각이 보인다",
+          r.status_code == 200 and "게시하지 않습니다" in r.text)
+
+    # ── ③ 공용 소유 표를 누가 만드나 — 셋으로 갈랐다(할 일 6) ──
+    kinds = store.DERIVED_SHARED | store.GUARDED_TABLES | store.OPEN_SHARED
+    check("S4 — 공용 소유 표가 셋(파생·공용 PC 만·결정 대기) 중 하나에 빠짐없이 든다",
+          store.SHARED_ONLY <= kinds and not (store.DERIVED_SHARED & store.OPEN_SHARED)
+          and not (store.DERIVED_SHARED & store.GUARDED_TABLES)
+          and not (store.GUARDED_TABLES & store.OPEN_SHARED),
+          repr(sorted(store.SHARED_ONLY - kinds)))
+    check("S4 — single 모드는 코드 없이 옛 ID 모양 그대로다(사내 반입 1차)",
+          store.owner_code() == "" and store.pk_base() == 0 and store.mode() == "single")
+
+    had = {k: os.environ.get(k) for k in ("MEETING_OWNER", "MEETING_DEPT", "MEETING_DATA_PATH")}
+    tmp = Path(_tf.mkdtemp(prefix="meeting_s4_"))
+    eng = None
+    try:
+        os.environ["MEETING_OWNER"] = "D3"
+        os.environ["MEETING_DEPT"] = "D3"
+        os.environ["MEETING_DATA_PATH"] = str(tmp)
+        paths.invalidate_cache()
+        store.FOREIGN_WRITES.clear()
+        store.prepare()
+        dp_path, co_path = (p for _, p in store.attachments())
+        eng = appdb._make_engine(f"sqlite:///{paths.db_path().as_posix()}")
+        store.install(eng)
+        # 기준정보는 공용 PC 가 쓴 것을 읽을 뿐이다 — 공용 파일에 직접 넣어 둔다(게시된 판을 읽는 모양)
+        sqlite3.connect(co_path).executescript(
+            "INSERT INTO department (id, name, code, order_no) VALUES ('D3','자재부','MAT',3),"
+            "('D5','시운전3부','CT3',5);")
+        with eng.begin() as cn:
+            cn.execute(text("INSERT INTO week (id, start_date, end_date) VALUES ('2026-W44','2026-10-26','2026-10-30')"))
+            for bid, dept in (("ISS-S4-1", "D3"), ("ISS-S4-2", "D5")):
+                cn.execute(text(
+                    "INSERT INTO block (id, block_type, title, owner_department_id, created_week_id, status, body, "
+                    "row_version, origin, draft_state, cause_text, action_text, decision_needed, important, "
+                    "due_event, alert_off_reason) VALUES "
+                    f"('{bid}', 'issue', '{bid} 시험', '{dept}', '2026-W44', '진행', '현상', 0, 'manual', "
+                    "'none', '', '조치했다', '', 0, '', '')"))
+
+        # ── ④ ID 에 소유자 코드 — 두 PC 가 같은 번호를 뽑지 않는다 ──
+        with _Session(eng) as s:
+            id_d3 = wr.new_block_id(s, "issue", 2026)
+            os.environ["MEETING_OWNER"] = "D4"
+            id_d4 = wr.new_block_id(s, "issue", 2026)
+            os.environ["MEETING_OWNER"] = "공용"
+            id_co = wr.new_block_id(s, "issue", 2026)
+            os.environ["MEETING_OWNER"] = "D3"
+            memo_id = wr._next_seq(s, m.Memo, "MEMO-2026-", 5)
+        check("S4 ID — 소유자 코드가 들어간다(ISS-2026-D3-0001 · 공용은 CO)",
+              id_d3 == "ISS-2026-D3-0001" and id_co == "ISS-2026-CO-0001"
+              and memo_id == "MEMO-2026-D3-00001", f"{id_d3} / {id_co} / {memo_id}")
+        check("S4 ID — 두 PC 가 같은 번호를 뽑지 않는다(코드가 다르면 겹칠 수 없다)",
+              id_d3 != id_d4 and id_d4 == "ISS-2026-D4-0001"
+              and len(id_d3) <= 24 and len(memo_id) <= 24, f"{id_d3} / {id_d4}")
+        with _Session(eng) as s:
+            keep = s.get(m.Block, "ISS-S4-1")
+            check("S4 ID — 기존 ID 는 그대로 둔다(부서를 옮겨도 안 바뀐다 — 원칙 8)",
+                  keep is not None and keep.id == "ISS-S4-1")
+        with _Session(eng) as s:            # 한 번에 여러 줄(executemany) — DB 만 보면 같은 번호가 나온다
+            s.add_all([m.MetricDef(department_id="D3", name=f"지표{i}", unit="건") for i in range(3)])
+            s.commit()
+            ids = sorted(x.id for x in s.query(m.MetricDef))
+        check("S4 ID — 한 번에 여러 줄을 넣어도 번호가 겹치지 않는다(모두 띠 안에서 다른 번호)",
+              len(set(ids)) == 3 and all(store.pk_base() < i < store.pk_base() + store.PK_BAND for i in ids),
+              repr(ids))
+
+        # ── ⑤ 남의 것을 고치려 할 때 「요청」으로 (조용히 0행이 되지 않는다) ──
+        with _Session(eng) as s:
+            mine, yours = s.get(m.Block, "ISS-S4-1"), s.get(m.Block, "ISS-S4-2")
+            check("S4 요청 — 내 부서 이슈는 그대로 고친다", wr.update_block(s, mine, "title", "고친 제목"))
+            err = ""
+            try:
+                wr.update_block(s, yours, "title", "남의 이슈를 고쳐 본다")
+            except wr.WriteError as e:
+                err = str(e)
+            check("S4 요청 — 남의 부서 이슈를 고치려 하면 막고 누구에게 요청할지 말해 준다",
+                  "요청" in err and "D5 부서" in err and "읽기만" in err
+                  and s.get(m.Block, "ISS-S4-2").title == "ISS-S4-2 시험", err[:120])
+            err2 = ""
+            try:
+                cl.request(s, yours, "2026-W44", "조치 끝")
+            except wr.WriteError as e:
+                err2 = str(e)
+            check("S4 요청 — 남의 이슈 종결 요청도 같은 자리에서 막힌다", "요청" in err2 and "D5" in err2, err2[:120])
+            s.rollback()
+        blocked = {}
+        for tbl, sql in (("case_card", "INSERT INTO case_card (id, block_id, symptom_text, cause_text, action_text, "
+                                       "validity) VALUES ('CASE-X', 'ISS-S4-1', '증상', '원인', '조치', '유효')"),
+                         ("meeting_comment", "INSERT INTO meeting_comment (meeting_id, block_id, text, kind) "
+                                             "VALUES (1, 'ISS-S4-1', '코멘트', 'comment')")):
+            try:
+                with eng.begin() as cn:
+                    cn.execute(text(sql))
+                blocked[tbl] = ""
+            except Exception as e:  # noqa: BLE001 — StoreReadOnly 가 드라이버 예외로 감싸진다
+                blocked[tbl] = str(e)
+        check("S4 요청 — 승격·회의 기록(case_card·meeting_comment)은 공용 PC 만 쓴다(원칙 7)",
+              all("요청" in v for v in blocked.values()), repr(blocked)[:160])
+        no_raise = ""
+        try:                        # 지시사항 완료 보고는 **부서가** 한다(CLAUDE.md 9장) — 막으면 그 보고가 죽는다
+            store.guard_write("UPDATE directive SET status='완료', done_note='했습니다' WHERE id=1")
+        except store.StoreReadOnly as e:
+            no_raise = str(e)
+        check("S4 요청 — 지시사항 완료 보고(directive)는 부서 PC 도 쓴다(막으면 한 줄 보고가 죽는다)",
+              not no_raise and store.FOREIGN_WRITES.get("directive") == 1, no_raise[:120])
+        with eng.begin() as cn:                 # 파생 — 어느 PC 에서나 같은 값이라 로컬 생성을 허용한다
+            cn.execute(text("INSERT INTO week (id, start_date, end_date) VALUES ('2026-W45','2026-11-02','2026-11-06')"))
+            cn.execute(text("INSERT INTO meeting (week_id, kind, title, status, version, order_json) "
+                            "VALUES ('2026-W44', 'dept', '시험 자료', '구성 중', 0, '')"))
+        check("S4 할 일 6 — 파생(week)은 막지 않고 세지도 않는다(계산값이라 올리지 않아도 된다)",
+              "week" not in store.FOREIGN_WRITES
+              and sqlite3.connect(co_path).execute("SELECT count(*) FROM week").fetchone()[0] == 2)
+        check("S4 할 일 6 — 결정 대기 표(meeting)는 막지 않고 센다 - 이 줄은 이 PC 에만 남는다",
+              store.FOREIGN_WRITES.get("meeting") == 1
+              and store.status()["shared_writes"].get("meeting") == 1, repr(store.FOREIGN_WRITES))
+
+        # ── ⑥ 종결 승인을 새 줄로 — 요청(부서 파일) + 승인(공용 파일)이 갈려도 사라지지 않는다 ──
+        with _Session(eng) as s:
+            req = cl.request(s, s.get(m.Block, "ISS-S4-1"), "2026-W44", "씰 교체")
+            s.commit()
+            req_id = req.id
+        check("S4 종결 — 요청 줄은 부서 파일에 들어간다",
+              sqlite3.connect(dp_path).execute("SELECT count(*) FROM closure").fetchone()[0] == 1
+              and not sqlite3.connect(co_path).execute("SELECT count(*) FROM closure").fetchone()[0])
+        os.environ["MEETING_OWNER"] = "공용"              # 여기서부터 공용(진행자) PC 가 하는 일
+        with _Session(eng) as s:
+            seen = cl.latest(s, "ISS-S4-1")
+            check("S4 종결 — 공용 PC 도 부서 파일의 요청을 본다(합침 뷰)",
+                  seen is not None and seen.decision == "대기" and cl.pending(s, "ISS-S4-1") is not None)
+            card = pr.approve(s, seen, "2026-W44", "씰 면 손상")
+            s.commit()
+            card_id = card.id
+        check("S4 종결 — 승인은 공용 파일에 **새 줄**로 들어간다(요청 줄은 부서 파일에 그대로)",
+              sqlite3.connect(co_path).execute(
+                  "SELECT count(*) FROM closure WHERE decision='승인'").fetchone()[0] == 1
+              and sqlite3.connect(dp_path).execute(
+                  "SELECT decision FROM closure").fetchone()[0] == "대기")
+        with _Session(eng) as s:
+            check("S4 종결 — 두 파일로 갈려도 승인이 사라지지 않는다(읽을 때 최신 결정)",
+                  cl.decision_of(s, "ISS-S4-1") == "승인" and cl.pending(s, "ISS-S4-1") is None
+                  and len(cl.rows(s, "ISS-S4-1")) == 2 and card_id.startswith("CASE-CO-"),
+                  f"{cl.decision_of(s, 'ISS-S4-1')} / {card_id}")
+            check("S4 종결 — 남의 부서 블록 줄은 못 고치지만 상태는 결정에서 읽어 낸다",
+                  cl.effective_status(s, s.get(m.Block, "ISS-S4-1")) == "종결"
+                  and not cl.open_requests(s))
+            err3 = ""
+            try:
+                pr.approve(s, s.get(m.Closure, req_id), "2026-W44", "또 승인")
+            except wr.WriteError as e:
+                err3 = str(e)
+            s.rollback()
+        check("S4 종결 — 같은 요청을 두 번 승인하지 않는다(최신 줄을 본다)", "이미 승인" in err3, err3[:80])
+        os.environ["MEETING_OWNER"] = "D3"
+
+        # ── ⑥-b 리뷰 반영 — 공용 PC 가 보류한 뒤에는 부서가 **다시** 종결 요청할 수 있다 ──
+        with _Session(eng) as s:
+            s.add(m.Closure(block_id="ISS-S4-2", action_text="조치", requested_week_id="2026-W44",
+                            decision="보류", decided_week_id="2026-W44", decided_at=_dt.now(),
+                            created_at=_dt.now()))
+            s.get(m.Block, "ISS-S4-2").status = "종결요청"     # 부서 파일 줄이 옛 상태로 남은 모양
+            s.commit()
+        os.environ["MEETING_OWNER"] = "D5"                     # 그 이슈의 부서 PC 가 되어 본다
+        with _Session(eng) as s:
+            again = ""
+            try:
+                cl.request(s, s.get(m.Block, "ISS-S4-2"), "2026-W45", "다시 조치")
+            except wr.WriteError as e:
+                again = str(e)
+            s.rollback()
+        check("S4 종결 — 보류 뒤에는 상태 칸이 옛 값이어도 다시 요청할 수 있다(결정 줄이 정본)",
+              again == "", again[:120])
+        os.environ["MEETING_OWNER"] = "D3"
+        with _Session(eng) as s:        # PC 시계가 어긋나 앞 줄이 미래로 적힌 모양
+            fut = s.scalar(select(m.Closure).where(m.Closure.block_id == "ISS-S4-2",
+                                                   m.Closure.decision == "보류"))
+            fut.created_at = _dt.now() + _td(minutes=30)
+            s.commit()
+            nxt = cl.next_at(s, "ISS-S4-2")
+        check("S4 종결 — 줄 순서는 시계가 아니라 인과로 매긴다(앞 줄보다 반드시 늦게)",
+              nxt > _dt.now() + _td(minutes=29), repr(nxt))
+
+        # ── ⑥-c 리뷰 반영 — 남의 부서 자료를 내 파일에 만들지 않는다(이관이 그 길로 들어간다) ──
+        with _Session(eng) as s:
+            sec_err = ""
+            try:
+                wr.get_section(s, "2026-W44", "D5", create=True)
+            except wr.WriteError as e:
+                sec_err = str(e)
+            s.rollback()
+        check("S4 — 남의 부서 주간 자료를 내 파일에 만들지 않고 요청으로 안내한다",
+              "요청" in sec_err and "D5" in sec_err, sec_err[:120])
+
+        # ── ⑥-d 리뷰 반영 — 띠·ID 코드가 비슷한 소유자 이름에서도 갈린다 ──
+        check("S4 — 띠는 공용·D숫자·그 밖 세 구간으로 갈려 겹치지 않는다",
+              len({store.band_index(x) for x in (store.SHARED, "D0", "D1", "A3", "D3")}) == 5,
+              repr([store.band_index(x) for x in (store.SHARED, "D0", "A3", "D3")]))
+        os.environ["MEETING_OWNER"] = "DEPT1"
+        c1 = store.owner_code()
+        os.environ["MEETING_OWNER"] = "DEPT2"
+        c2 = store.owner_code()
+        os.environ["MEETING_OWNER"] = "D3"
+        check("S4 — 긴 부서 이름도 ID 코드가 갈린다(넉 자로 줄이면 같아진다)",
+              c1 != c2 and c1 == "DEPT1", f"{c1} / {c2}")
+
+        # ── ⑦ 부서 안 「쓰기 차례」 — 같은 부서 두 PC 가 동시에 올려도 덮이지 않는다 ──
+        name = store.own_name()
+        tok = store.take_turn(name)
+        check("S4 차례 — 차례를 잡으면 토큰이 나오고, 같은 파일은 둘이 잡지 못한다",
+              bool(tok) and store.take_turn(name) == "" and store.turn_path(name).exists())
+        out = store.publish()
+        check("S4 차례 — 차례를 못 잡으면 올리지 않고 기다린다(한국어 사유)",
+              out["waited"] and out["ok"] and any("다른 PC" in x for x in out["skipped"])
+              and not out["published"], repr(out["skipped"])[:120])
+        check("S4 차례 — 기다려도 로컬 입력은 그대로 남고 올릴 것으로 남아 있다",
+              store.is_pending(name, paths.owner_db_path(name)) and paths.owner_db_path(name).exists())
+        store.give_turn(name, tok)
+        check("S4 차례 — 내 차례만 놓는다", not store.turn_path(name).exists())
+        out2 = store.publish()
+        check("S4 차례 — 차례를 잡으면 올라가고 차례는 다시 비어 있다",
+              out2["published"] == [name] and not out2["waited"]
+              and not store.turn_path(name).exists(), repr(out2)[:160])
+        old = time.time() - store.TURN_STALE_SEC - 60
+        store.turn_path(name).write_text(json.dumps({"at": old, "token": "죽은 PC"}), encoding="utf-8")
+        os.utime(store.turn_path(name), (old, old))
+        tok2 = store.take_turn(name)
+        check("S4 차례 — 주인이 죽어 남은 낡은 차례는 가져온다(영구히 막히지 않는다)", bool(tok2))
+        store.give_turn(name, tok2)
+        pub = paths.published_db_path(name)
+        before = pub.read_bytes()
+        with open(pub, "ab") as f:                      # 같은 부서의 다른 PC 가 올린 판인 셈
+            f.write(b"\x00")
+        with eng.begin() as cn:
+            cn.execute(text("UPDATE block SET title='내 입력' WHERE id='ISS-S4-1'"))
+        out3 = store.publish()
+        check("S4 차례 — 같은 부서의 다른 PC 가 올린 판을 덮지 않는다",
+              not out3["ok"] and "덮지 않았습니다" in out3["failed"][0]["reason"]
+              and pub.read_bytes() == before + b"\x00", repr(out3["failed"])[:160])
+        out4 = store.publish(overwrite=True)
+        check("S4 차례 — 사람이 합친 뒤에는 올릴 수 있다(overwrite)",
+              out4["published"] == [name] and pub.read_bytes() != before + b"\x00", repr(out4)[:120])
+        store.turn_path(name).write_text(json.dumps({"at": time.time() - store.TURN_STALE_SEC - 60,
+                                                     "token": "살아 있는 PC"}), encoding="utf-8")
+        check("S4 차례 — 적힌 시각이 낡아도 파일이 방금 바뀌었으면 빼앗지 않는다(PC 시계 어긋남)",
+              store.take_turn(name) == "" and store.turn_path(name).exists())
+        store.turn_path(name).unlink()
+        # 기록이 없는데 게시 폴더에 판이 있으면 덮지 않는다 — 같은 부서 **두 번째 PC 의 첫 게시**
+        store.publish_state_path().unlink(missing_ok=True)
+        with eng.begin() as cn:
+            cn.execute(text("UPDATE block SET title='두 번째 PC 의 입력' WHERE id='ISS-S4-1'"))
+        keep_pub = pub.read_bytes()
+        out5 = store.publish()
+        check("S4 차례 — 올린 기록이 없는데 판이 있으면 덮지 않는다(두 번째 PC 의 첫 게시·재설치)",
+              not out5["ok"] and "덮지 않았습니다" in out5["failed"][0]["reason"]
+              and pub.read_bytes() == keep_pub, repr(out5["failed"])[:160])
+        check("S4 차례 — 그래도 로컬 입력은 그대로 남는다(올리는 것만 막힌다)",
+              store.is_pending(name, paths.owner_db_path(name))
+              and "두 번째 PC" in sqlite3.connect(dp_path).execute(
+                  "SELECT title FROM block WHERE id='ISS-S4-1'").fetchone()[0])
+    finally:
+        if eng is not None:
+            eng.dispose()
+        store.FOREIGN_WRITES.clear()
+        for k, v in had.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        paths.invalidate_cache()
+
+
 def t_llm_c(c) -> None:
     t_llm()
 
@@ -3749,7 +4109,7 @@ def t_llm_c(c) -> None:
 GROUPS = (t_masters_api, t_hub, t_llm_c, t_write_flow, t_carry, t_photos, t_metrics, t_meeting, t_export,
           t_knowledge, t_save_and_extract,          # 블록 ID 를 새로 쓰므로 뒤쪽에
           t_unregistered, t_dashboard_report, t_settings, t_central, t_m9, t_m10, t_m11, t_m12, t_m13, t_f16_f21, t_events, t_storage, t_nas, t_free, t_free_link, t_free_scope, t_free_merge, t_free_adopt, t_edit_lock, t_free_ppt,
-          t_store, t_publish)     # M17 S2·S3 — 임시 폴더에 제 파일을 만들어 쓰므로 맨 뒤에
+          t_store, t_publish, t_s4)   # M17 S2·S3·S4 — 임시 폴더에 제 파일을 만들어 쓰므로 맨 뒤에
 
 
 def main() -> int:

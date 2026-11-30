@@ -58,6 +58,11 @@ def ensure_week(s: Session, w: weeks.IsoWeek) -> m.Week:
 def get_section(s: Session, week_id: str, dept_id: str, create: bool = False) -> m.Section | None:
     sec = s.scalar(select(m.Section).where(m.Section.week_id == week_id, m.Section.department_id == dept_id))
     if sec is None and create:
+        from modules import store
+        if not store.may_write(dept_id):
+            # 소유자별 파일(결정 ⑩)에서 **남의 부서 자료를 내 파일에 만들지 않는다**. 그러면 그 부서 PC 에서
+            # 보이지 않고 그 부서 파일에도 없는 자료가 생긴다(이관이 그 길로 들어간다 — 2026-11-30 리뷰 지적).
+            raise WriteError(store.readonly_reason(dept_id, f"{week_id} {dept_id} 부서 자료"))
         if s.get(m.Department, dept_id) is None:
             raise WriteError(f"부서 {dept_id} 가 기준정보에 없습니다. 기준정보 시드를 먼저 실행해주세요.")
         ensure_week(s, weeks.from_id(week_id))
@@ -68,9 +73,53 @@ def get_section(s: Session, week_id: str, dept_id: str, create: bool = False) ->
 
 
 def _next_seq(s: Session, model, prefix: str, width: int) -> str:
-    ids = s.scalars(select(model.id).where(model.id.like(f"{prefix}%"))).all()
-    n = max((int(i[len(prefix):]) for i in ids if i[len(prefix):].isdigit()), default=0) + 1
-    return f"{prefix}{n:0{width}d}"
+    """사람이 읽는 ID 발급 — `ISS-2026-0142`(단독) · `ISS-2026-D3-0007`(소유자별 파일, 결정 ⑩ S4).
+
+    「기존 최대 + 1」은 두 PC 가 **같은 번호**를 뽑는다(각자 자기 파일만 보기 때문에).
+    그래서 split 모드에서는 접두에 **소유자 코드**를 끼우고 그 코드 안에서만 번호를 센다 —
+    코드가 다르면 번호가 겹칠 수 없다. 이미 있는 ID 는 그대로 둔다(원칙 8 — 부서를 옮겨도 안 바뀐다).
+    """
+    from modules import store
+    code = store.owner_code()
+    pre = f"{prefix}{code}-" if code else prefix
+    ids = s.scalars(select(model.id).where(model.id.like(f"{pre}%"))).all()
+    n = max((int(i[len(pre):]) for i in ids if i[len(pre):].isdigit()), default=0) + 1
+    return f"{pre}{n:0{width}d}"
+
+
+# ── 소유자 (결정 ⑩ S4) ─────────────────────────────────
+def current_dept(s: Session, block: m.Block) -> str:
+    """지금 담당 부서 — **이관 대장의 최신값**, 없으면 블록 칸(원칙 8: 행은 옮기지 않는다).
+
+    이관은 행을 옮기지 않고 `block_transfer` 에 한 줄 쌓는다. 블록 줄이 남의 파일에 있으면
+    `owner_department_id` 를 고칠 수 없으므로(0행) **대장이 정본**이다.
+    """
+    row = s.scalar(select(m.BlockTransfer.to_dept_id).where(m.BlockTransfer.block_id == block.id)
+                   .order_by(m.BlockTransfer.created_at.desc(), m.BlockTransfer.id.desc()).limit(1))
+    return row or block.owner_department_id
+
+
+def transfers(s: Session, block_id: str) -> list[m.BlockTransfer]:
+    """이관 대장 — 오래된 것부터."""
+    return list(s.scalars(select(m.BlockTransfer).where(m.BlockTransfer.block_id == block_id)
+                          .order_by(m.BlockTransfer.created_at, m.BlockTransfer.id)))
+
+
+def may_edit_block(s: Session, block: m.Block) -> bool:
+    from modules import store
+    return store.may_write(current_dept(s, block))
+
+
+def require_owner(s: Session, block: m.Block, what: str = "") -> None:
+    """남의 부서 이슈를 고치려 하면 **막고 「요청」으로 안내한다**(결정 ⑩ S4 할 일 2).
+
+    split 모드에서는 쓰기 문장이 내 파일을 가리키므로 남의 줄 UPDATE 가 **0행**이 된다 —
+    막지 않으면 화면은 저장된 것처럼 보이고 내용은 어디에도 남지 않는다.
+    """
+    from modules import store
+    own = current_dept(s, block)
+    if not store.may_write(own):
+        raise WriteError(store.readonly_reason(own, what or f"이슈 {block.id}"))
 
 
 def new_block_id(s: Session, block_type: str, year: int) -> str:
@@ -148,7 +197,11 @@ def _ai_value(s: Session, block_id: str, field: str) -> str | None:
 
 
 def update_block(s: Session, block: m.Block, field: str, value: str) -> bool:
-    """사람의 수정 1건. 값이 실제로 바뀌면 ai_field_log 에 (AI 값, 사람 값) 기록. 바뀌었으면 True."""
+    """사람의 수정 1건. 값이 실제로 바뀌면 ai_field_log 에 (AI 값, 사람 값) 기록. 바뀌었으면 True.
+
+    소유자별 파일(결정 ⑩)에서 **남의 부서 이슈면 여기서 막는다** — 조용히 0행이 되지 않게(S4 할 일 2).
+    """
+    require_owner(s, block)
     value = (value or "").strip() if field != "body" else (value or "")
     if field in TEXT_FIELDS and len(value) > TEXT_MAX:
         raise WriteError(f"{TEXT_MAX}자 이내로 적어주세요.")

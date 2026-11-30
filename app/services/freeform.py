@@ -564,7 +564,8 @@ def pick(s, it, item: dict, oid: str, scope: str, field: str, mt) -> str:
     else:                                   # 새 이슈로 떼기 — 새 ID · 태그 물려받기 · 「파생」 링크(15-5 가 합치기를 더한다)
         title = text.splitlines()[0][:80]
         nb = m.Block(id=wsvc.new_block_id(s, "issue", int((week_id or "2026")[:4])), block_type="issue",
-                     title=title, body=text, status="신규", owner_department_id=b.owner_department_id,
+                     # 담당은 이관 대장의 최신값으로 물려받는다(결정 ⑩ S4 — 이관해도 행은 옮기지 않는다)
+                     title=title, body=text, status="신규", owner_department_id=wsvc.current_dept(s, b),
                      created_week_id=week_id, origin="manual")
         s.add(nb)
         s.flush()

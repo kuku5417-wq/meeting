@@ -139,7 +139,13 @@ class AiFieldLog(Base):
 
 
 class Closure(Base):
-    """종결 요청/결정 — 승인은 회의에서만(원칙 7)."""
+    """종결 요청/결정 — 승인은 회의에서만(원칙 7).
+
+    결정 ⑩-a(2026-11-30, M17 S4) — **덧붙이기만 한다.** 요청은 부서 파일에, 승인·보류는 공용 파일에
+    **새 줄**로 쌓이고, 읽을 때 `created_at` 이 가장 늦은 줄이 그 블록의 현재 결정이다
+    (`app/services/closure.latest`). 요청 줄을 고치는 방식이면 두 파일로 갈렸을 때 공용 PC 의 승인이
+    부서 파일 줄에 닿지 못해 **조용히 사라진다**. 종결 이력도 이 방식이라야 남는다.
+    """
     __tablename__ = "closure"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     block_id: Mapped[str] = mapped_column(ForeignKey("block.id"), index=True)
@@ -149,6 +155,25 @@ class Closure(Base):
     decision: Mapped[str] = mapped_column(String(8), default="대기")  # 승인 / 보류 / 대기
     decided_week_id: Mapped[str | None] = mapped_column(ForeignKey("week.id"))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # 파일을 넘어 줄 순서를 매기는 칸 — 정수 id 는 파일마다 따로 늘어나므로 순서를 못 매긴다(S4)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=_now)
+
+
+class BlockTransfer(Base):
+    """이관 대장 (결정 ⑩, M17 S4) — 담당 부서가 바뀐 기록. **덧붙이기만 한다.**
+
+    행을 옮기지 않는다: 블록 줄은 처음 쓴 부서 파일에 그대로 있고, ID 도 그대로다(원칙 8).
+    읽을 때 **현재 담당 = 대장의 최신값**이다(`app/services/writing.current_dept`).
+    적는 것은 `modules/store.install_orm_hooks()` 의 `before_flush` — 담당 부서를 고치는 길이
+    여럿이라(이관 · 일괄 이관 · 이전 스크립트) 한 군데라도 빠지면 대장이 조용히 틀린다.
+    """
+    __tablename__ = "block_transfer"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    block_id: Mapped[str] = mapped_column(ForeignKey("block.id"), index=True)
+    from_dept_id: Mapped[str | None] = mapped_column(String(16))
+    to_dept_id: Mapped[str] = mapped_column(String(16))
+    week_id: Mapped[str | None] = mapped_column(String(8))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
 
 class BlockTable(Base):

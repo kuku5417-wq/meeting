@@ -189,7 +189,9 @@ def home_tasks(s: Session, role: str, dept: str, week_id: str) -> list[Task]:
                 for r in mine if r.b.draft_state != "ok"]
         return out
     out = []
-    for c in s.scalars(select(m.Closure).where(m.Closure.decision == "대기").order_by(m.Closure.id)):
+    # 결정 ⑩-a — 승인·보류가 **새 줄**로 쌓이므로 요청 줄은 승인 뒤에도 「대기」로 남아 있다.
+    # 블록마다 최신 줄만 보는 `open_requests` 를 써야 이미 승인된 것이 다시 올라오지 않는다.
+    for c in cl.open_requests(s):
         b = s.get(m.Block, c.block_id)
         if b is not None:
             out.append(Task("close", "종결 요청 — 기획 주관자 승인", b.title, f"{b.id} · 조치: {c.action_text[:40]}", b, f"/issues?id={b.id}",

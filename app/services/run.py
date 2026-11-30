@@ -69,7 +69,7 @@ def records(s: Session, mt: m.Meeting, d: dict) -> dict[str, dict]:
         if dv.block_id in out:
             out[dv.block_id]["directives"].append(dv.text)
     for bid, r in out.items():
-        c = s.scalar(select(m.Closure).where(m.Closure.block_id == bid).order_by(m.Closure.id.desc()).limit(1))
+        c = cl.latest(s, bid)           # 결정 ⑩-a — 승인·보류가 **새 줄**이라 가장 늦은 줄이 지금 결정이다
         if c is None:
             continue
         if c.decision == "대기":
@@ -123,20 +123,44 @@ def record(s: Session, mt: m.Meeting, block_id: str, comment: str = "", decision
 
 
 def undo_close(s: Session, block_id: str, week_id: str) -> None:
-    """종결 승인·보류 되돌리기 — 요청 상태로 돌리고, 승인으로 만든 사례 카드는 지운다(그 주에 결정한 것만)."""
-    c = s.scalar(select(m.Closure).where(m.Closure.block_id == block_id).order_by(m.Closure.id.desc()).limit(1))
+    """종결 승인·보류 되돌리기 — 요청 상태로 돌리고, 승인으로 만든 사례 카드는 지운다(그 주에 결정한 것만).
+
+    결정 ⑩-a 로 결정은 **새 줄**이 됐다. 되돌리기는 그 **결정 줄을 지운다** — 요청 줄이 그대로 남아 다시
+    「대기」가 된다. 「대기」를 한 줄 더 쌓는 방법은 쓰지 않는다: 승인 줄이 남아 회의자료의
+    「이번 주 종결」·종결 수에 계속 잡힌다(2026-11-30 리뷰 지적).
+    **결정 ⑩-a 앞에 쌓인 줄은 요청과 결정이 한 줄**이다(승인이 요청 줄을 고쳐 썼다 — 운영 DB·시연 데이터).
+    그 줄을 지우면 조치 내용과 요청자가 사라지고 블록이 갇힌다. 그래서 **앞에 요청 줄이 없으면
+    옛 방식대로 그 줄을 「대기」로 되돌린다**(두 번째 리뷰 지적).
+    결정 줄은 **결정한 PC 의 파일**에 있다. 승인·보류는 공유회·기획(공용)만 하므로(원칙 7)
+    되돌리기도 그 PC 에서 한다 — 아닌 PC 에서는 누구에게 요청할지 알려 준다.
+    """
+    from modules import store
+    rows = cl.rows(s, block_id)
+    c = rows[-1] if rows else None
     if c is None or c.decision == "대기" or c.decided_week_id != week_id:
         raise RunError("되돌릴 종결 결정이 없습니다.")
+    if not store.may_write(store.SHARED):
+        raise RunError(store.readonly_reason(store.SHARED, f"{block_id} 의 종결 결정 되돌리기"))
     b = s.get(m.Block, block_id)
+    split_rows = len(rows) >= 2 and rows[-2].decision == "대기"
+    if not split_rows and not w.may_edit_block(s, b):
+        # 옛 한 줄은 **부서 파일**에 있다(요청 줄이기도 하다) — 공용 PC 는 그 줄을 고칠 수 없다.
+        # S5 이전 스크립트가 옛 한 줄을 요청(부서) + 결정(공용) 두 줄로 나누면 이 길로 오지 않는다.
+        raise RunError(f"{block_id} 의 종결 줄이 결정 ⑩-a 앞 모양(요청 + 결정 한 줄)입니다. "
+                       f"{store.owner_label(w.current_dept(s, b))} PC 에서 되돌려주세요")
     if c.decision == "승인":
         for card in s.scalars(select(m.CaseCard).where(m.CaseCard.block_id == block_id, m.CaseCard.approved_week_id == week_id)):
             s.delete(card)
-    last = s.scalar(select(m.BlockHistory).where(m.BlockHistory.block_id == block_id, m.BlockHistory.week_id == week_id)
-                    .order_by(m.BlockHistory.id.desc()).limit(1))
-    if last is not None and (last.note or "").startswith(("회의 종결 승인", "회의 보류")):
-        s.delete(last)
-    c.decision, c.decided_week_id, c.decided_at = "대기", None, None
-    b.status = "종결요청"
+    if split_rows:
+        s.delete(c)                         # 요청 줄이 따로 남아 있다 — 결정 줄만 지운다
+    else:                                   # 옛 한 줄(요청 + 결정) — 지우면 조치 내용이 사라진다
+        c.decision, c.decided_week_id, c.decided_at = "대기", None, None
+    if w.may_edit_block(s, b):              # 이력·상태는 부서 소유 — 남의 파일 줄은 고칠 수 없다
+        last = s.scalar(select(m.BlockHistory).where(m.BlockHistory.block_id == block_id, m.BlockHistory.week_id == week_id)
+                        .order_by(m.BlockHistory.id.desc()).limit(1))
+        if last is not None and (last.note or "").startswith(("회의 종결 승인", "회의 보류")):
+            s.delete(last)
+        b.status = "종결요청"
     s.flush()
 
 

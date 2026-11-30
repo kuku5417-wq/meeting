@@ -62,6 +62,9 @@ PUBLISH_KEEP = _int("MEETING_PUBLISH_KEEP", 30)                 # 몇 판을 남
 # ⚠ 판은 **게시 횟수**로 세므로, 많이 저장하는 날에는 30판이 몇 시간치일 수 있다(2026-11-30 S3 리뷰 지적).
 #   날짜 단위 이력은 `db_guard` 의 하루 백업(DB_BACKUP_KEEP 개, split 모드에서는 로컬 store/backups)이 맡는다.
 #   「시간당 1판 + 일 1판」처럼 간격을 두고 남길지는 업무 결정이라 관제에 올렸다 — 기본값은 결정 ⑩ 그대로 30판.
+# 게시 폴더에 「내가 올린 것이 아닌 판」이 있으면 덮지 않는다(S4) — 사람이 입력을 합친 뒤 한 번 켜서 올린다.
+# 켜 두고 쓰면 같은 부서의 다른 PC 가 올린 판을 덮으므로 **쓰고 나면 다시 끈다**(직전 판은 versions 에 남는다).
+PUBLISH_OVERWRITE = (cfg.value("MEETING_PUBLISH_OVERWRITE") or "off").strip().lower() in ("on", "1", "true", "yes")
 PUBLISH_DELAY_SEC = _int("MEETING_PUBLISH_DELAY_SEC", 3)        # 저장 뒤 이만큼 모아서 한 번에 올린다(사람을 기다리게 하지 않는다)
 PUBLISH_RETRY_SEC = _int("MEETING_PUBLISH_RETRY_SEC", 60)       # 끊겨서 못 올렸으면 이 주기로 다시 시도
 
