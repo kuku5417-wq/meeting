@@ -27,6 +27,14 @@ DATA_LOCAL = CODE_DIR / "data"                  # code_N/data (폴백 base)
 DATA_SUBDIR = "meeting"
 DB_NAME = "meeting.db"
 
+# 결정 ⑩(2026-11-30, M17 S2) — 소유자별 파일. 소유자가 정해진 PC 는 `meeting.db` 하나가 아니라
+# `store/` 안의 파일 여러 개를 쓴다. 누가 무엇을 쓰는지는 `modules/store.py` 가 정하고,
+# **경로 리터럴은 여기에만** 둔다(공통지침 1).
+STORE_SUBDIR = "store"              # 로컬에서 쓰는 소유자별 파일
+PUBLISH_SUBDIR = "published"        # 게시된 판(S3 에서 NAS 로 바뀐다)
+STORE_MAIN_NAME = "_main.db"        # 빈 닻 파일 — 표가 없고 ATTACH 를 걸기 위한 자리
+COMBINED_NAME = "_combined.db"      # 전체 검색용 합본(S6) — 파생물이라 지워도 다시 만든다
+
 _ensured: set[Path] = set()
 
 
@@ -132,8 +140,62 @@ def is_network_path(p: Path) -> bool:
 
 
 def db_path() -> Path:
-    """SQLite DB 파일."""
-    return get_data_dir() / DB_NAME
+    """엔진이 여는 SQLite 파일.
+
+    - 소유자가 없는 PC(single 모드, 기본): 지금까지와 같은 `meeting.db`.
+    - 소유자가 정해진 PC(split 모드, 결정 ⑩): `store/_main.db` — **표가 없는 빈 닻 파일**이고
+      실제 자료는 여기에 ATTACH 하는 소유자별 파일에 있다(`modules/store.py`).
+    """
+    from modules import store
+    return store_main_path() if store.is_split() else (get_data_dir() / DB_NAME)
+
+
+def store_dir_choice() -> tuple[Path, str]:
+    """(소유자별 파일 폴더, 어느 규칙으로 정해졌는지).
+
+    결정 ⑩ 의 핵심은 「**로컬**에서 쓰고 완결된 판만 올린다」다. 그래서 이 폴더는 **절대 NAS 가 아니어야** 한다 —
+    사내망에서 `MEETING_DATA_PATH` 를 주지 않으면 데이터 폴더가 `NAS_BASE_PATH/meeting` 이 되고,
+    그 안에 두면 모든 PC 가 같은 `shared.db` 를 직접 여는 결정 ① 의 모양으로 되돌아간다(2026-11-30 리뷰 지적).
+    우선순위: `MEETING_STORE_PATH` → 데이터 폴더가 로컬이면 그 안 `store/` → (네트워크면) `%LOCALAPPDATA%\\meeting\\store`.
+    """
+    ov = os.environ.get("MEETING_STORE_PATH") or cfg.secret("MEETING_STORE_PATH")
+    if ov:
+        return _expand(ov), "MEETING_STORE_PATH"
+    d = data_dir_choice()[0]
+    if not is_network_path(d):
+        return d / STORE_SUBDIR, "데이터 폴더 안 store/"
+    local = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return Path(local) / DATA_SUBDIR / STORE_SUBDIR, "데이터 폴더가 네트워크 경로여서 로컬로 옮김"
+
+
+def get_store_dir() -> Path:
+    """소유자별 파일을 **로컬에서 쓰는** 폴더 (결정 ⑩ — 쓰기는 로컬, 게시는 S3)."""
+    return _ensure(store_dir_choice()[0])
+
+
+def store_main_path() -> Path:
+    """split 모드에서 엔진이 여는 빈 닻 파일."""
+    return get_store_dir() / STORE_MAIN_NAME
+
+
+def owner_db_path(name: str) -> Path:
+    """소유자 파일 하나 — `shared` 또는 `dept-D3` 같은 이름(`modules.store` 가 짓는다)."""
+    return get_store_dir() / f"{name}.db"
+
+
+def get_publish_dir() -> Path:
+    """게시된 판이 놓이는 폴더 — 여기는 **데이터 폴더(사내망이면 NAS)** 가 맞다(완결된 판만 올라간다, S3)."""
+    return _ensure(get_data_dir() / PUBLISH_SUBDIR)
+
+
+def published_db_path(name: str) -> Path:
+    """게시된 소유자 파일 하나 (S3)."""
+    return get_publish_dir() / f"{name}.db"
+
+
+def combined_db_path() -> Path:
+    """전체 검색용 합본 (S6) — 게시된 부서 파일을 모은 파생물."""
+    return get_store_dir() / COMBINED_NAME
 
 
 def get_photo_dir() -> Path:

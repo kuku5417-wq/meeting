@@ -3308,6 +3308,225 @@ def t_storage(c) -> None:
         _app.state.db_guard = keep
 
 
+def t_store(c) -> None:
+    """결정 ⑩ M17 S2 — 소유자별 파일 가르기 + 합쳐 보이는 읽기 뷰 (`modules/store.py`).
+
+    single 모드(기본)는 지금 그대로여야 하고, split 모드에서는 파일이 갈리면서도
+    **기존 쿼리가 수식 없이 그대로 도는지**를 본다. 발견 1(기준정보)·발견 3(report_item)도 여기서.
+    """
+    import sqlite3
+    import tempfile as _tf
+
+    from sqlalchemy import text
+    from sqlalchemy.orm import Session as _Session
+
+    import config.paths as paths
+    from app import db as appdb
+    from app import models as m
+    from app.services import central as _central
+    from app.services import studio as _st
+    from modules import store
+
+    # ── ① 소유자 지도가 표를 빠짐없이·겹치지 않게 덮는다 ──
+    all_t = set(appdb.Base.metadata.tables)
+    split = set(store.SPLIT_TABLES)
+    mapped = store.SHARED_ONLY | store.DEPT_ONLY | split
+    dup = (store.SHARED_ONLY & store.DEPT_ONLY) | (store.SHARED_ONLY & split) | (store.DEPT_ONLY & split)
+    check("S2 — 소유자 지도가 모든 표를 덮는다(빠진 표 없음)", mapped == all_t, repr(sorted(all_t ^ mapped)))
+    check("S2 — 한 표는 소유자 한 묶음에만 든다", not dup, repr(sorted(dup)))
+
+    # ── ② single 모드(기본) = 지금까지와 같다 ──
+    check("S2 — MEETING_OWNER 가 없으면 single 모드이고 파일은 meeting.db 하나",
+          store.mode() == "single" and paths.db_path().name == "meeting.db", f"{store.mode()} / {paths.db_path().name}")
+    check("S2 — single 모드는 쓰기를 막지 않는다(한 PC 반입·지금 동작)",
+          store.may_write_masters() and store.may_write("D3") and _st.may_edit(m.Meeting(kind="dept", owner_dept_id="D9")))
+
+    had = {k: os.environ.get(k) for k in ("MEETING_OWNER", "MEETING_DEPT", "MEETING_DATA_PATH",
+                                          "MEETING_STORE_PATH")}
+    tmp = Path(_tf.mkdtemp(prefix="meeting_store_"))
+    eng = None
+    try:
+        os.environ["MEETING_OWNER"] = "D3"          # 자재부 PC 라고 가정
+        os.environ.pop("MEETING_DEPT", None)
+        os.environ["MEETING_DATA_PATH"] = str(tmp)
+        paths.invalidate_cache()
+
+        # ── ③ split 모드의 파일 구성 ──
+        atts = store.attachments()
+        check("S2 — MEETING_OWNER 를 주면 split 모드, 엔진은 빈 닻 파일을 연다",
+              store.is_split() and paths.db_path().name == paths.STORE_MAIN_NAME, str(paths.db_path()))
+        check("S2 — 평소 붙이는 파일은 2개(내 부서 + 공용, ATTACH 한도 10 안)",
+              len(atts) == 2 and [s for s, _ in atts] == [store.SCHEMA_DP, store.SCHEMA_CO], repr(atts))
+
+        store.prepare()
+        dp_path, co_path = (p for _, p in atts)
+        def names(p):
+            return {r[0] for r in sqlite3.connect(p).execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        dp_t, co_t = names(dp_path), names(co_path)
+        check("S2 — 부서 파일에는 부서 표 + 양쪽 표만 (공용 표 week 는 없다)",
+              dp_t == set(store.DEPT_ONLY) | split, repr(sorted(dp_t ^ (set(store.DEPT_ONLY) | split))))
+        check("S2 — 공용 파일에는 공용 표 + 양쪽 표만 (부서 표 block 은 없다)",
+              co_t == set(store.SHARED_ONLY) | split, repr(sorted(co_t ^ (set(store.SHARED_ONLY) | split))))
+        check("S2 — 닻 파일에는 표를 만들지 않는다(표가 생기면 수식 없는 이름이 거기로 간다)",
+              not names(paths.db_path()), repr(names(paths.db_path())))
+
+        # ── ④ 쓰기 라우팅 — 양쪽에 나뉘는 표만 내 파일로 수식한다 ──
+        check("S2 — 양쪽 표에 쓰는 문장은 내 파일을 가리키게 고친다",
+              store.route_write("INSERT INTO alias (text) VALUES (?)").startswith("INSERT INTO dp.alias")
+              and store.route_write('UPDATE report_item SET line=? WHERE report_item.id = ?').startswith("UPDATE dp.report_item")
+              and store.route_write("DELETE FROM report_item_block WHERE x=1").startswith("DELETE FROM dp.report_item_block"),
+              store.route_write("INSERT INTO alias (text) VALUES (?)"))
+        check("S2 — 소유자가 하나인 표와 읽기 문장은 그대로 둔다",
+              store.route_write("INSERT INTO block (id) VALUES (?)") == "INSERT INTO block (id) VALUES (?)"
+              and store.route_write("SELECT * FROM alias") == "SELECT * FROM alias"
+              and store.route_write("INSERT INTO co.alias (text) VALUES (?)") == "INSERT INTO co.alias (text) VALUES (?)")
+        odd = ""
+        try:
+            store.prepare_statement("WITH x AS (SELECT 1) INSERT INTO hull (id) VALUES ('SN1')")
+        except store.StoreReadOnly as e:
+            odd = str(e)
+        check("S2 — 표 이름을 집지 못한 쓰기 문장은 가드를 비껴가지 못한다(닫고 알린다)",
+              "쓰기 문장" in odd and store.prepare_statement("SELECT 1") == "SELECT 1", odd[:100])
+
+        # ── ⑤ 수식 없는 기존 쿼리가 그대로 돈다 (읽기는 합침 뷰, 쓰기는 소유자 파일) ──
+        eng = appdb._make_engine(f"sqlite:///{paths.db_path().as_posix()}")
+        store.install(eng)
+        with eng.begin() as cn:
+            check("S2 — split 모드는 파일을 넘는 외래키 검사를 끈다(SQLite 가 못 본다)",
+                  int(cn.execute(text("PRAGMA foreign_keys")).scalar()) == 0)
+            cn.execute(text("INSERT INTO week (id, start_date, end_date) "
+                            "VALUES ('2026-W43', '2026-10-19', '2026-10-25')"))
+            cn.execute(text("INSERT INTO block (id, block_type, title, owner_department_id, created_week_id, status, "
+                            "body, row_version, origin, draft_state, cause_text, action_text, decision_needed, "
+                            "important, due_event, alert_off_reason) "
+                            "VALUES ('ISS-S2-1', 'issue', '소유자 가르기 시험', 'D3', '2026-W43', '진행', "
+                            "'', 0, 'memo', 'none', '', '', '', 0, '', '')"))
+        check("S2 — 수식 없는 쓰기가 소유자 파일로 간다(week→공용 · block→부서)",
+              sqlite3.connect(co_path).execute("SELECT count(*) FROM week").fetchone()[0] == 1
+              and sqlite3.connect(dp_path).execute("SELECT count(*) FROM block").fetchone()[0] == 1)
+        # 기준정보는 공용 PC 가 쓴 것을 읽을 뿐이다 — 공용 파일에 직접 넣어 둔다(게시된 판을 읽는 모양)
+        sqlite3.connect(co_path).executescript(
+            "INSERT INTO department (id, name, code, order_no) VALUES ('D3', '자재부', 'MAT', 30);")
+        with eng.connect() as cn:
+            joined = cn.execute(text("SELECT b.title, d.name FROM block b JOIN department d "
+                                     "ON d.id = b.owner_department_id")).all()
+        check("S2 — 파일을 넘는 조인이 수식 없이 된다(기존 SQL·화면이 그대로 돈다)",
+              joined == [("소유자 가르기 시험", "자재부")], repr(joined))
+
+        with _Session(eng) as s:                       # ORM 이 만든 INSERT 도 라우팅을 탄다
+            s.add(m.Alias(text="DG2", target_kind="equipment", target_id="EQ-1"))
+            s.commit()
+        sqlite3.connect(co_path).executescript(                 # 공용 쪽이 더한 별칭(기획 PC 가 쓴 것)
+            "INSERT INTO alias (id, text, target_kind, target_id, source) VALUES (1001, 'CP', 'equipment', 'EQ-2', 'seed');")
+        check("S2 — 양쪽 표는 내 파일에 쌓인다(부서가 더한 별칭은 부서 파일로)",
+              sqlite3.connect(dp_path).execute("SELECT count(*) FROM alias").fetchone()[0] == 1)
+        with _Session(eng) as s:
+            n = s.query(m.Alias).count()
+            texts = sorted(x.text for x in s.query(m.Alias))
+        check("S2 — 합침 뷰가 두 파일의 줄을 한 표처럼 보여 준다", n == 2 and texts == ["CP", "DG2"], f"{n} {texts}")
+        # 정수 PK 는 파일마다 1 부터 늘어나 겹친다 — 합침 뷰가 남의 파일 줄에 밴드를 더해 갈라 둔다(S4 가 ID 규칙으로 대신한다)
+        sqlite3.connect(co_path).executescript(
+            "INSERT INTO alias (id, text, target_kind, target_id, source) VALUES (1, 'DUP', 'equipment', 'EQ-3', 'seed');")
+        with _Session(eng) as s:
+            rows = {x.id: x.text for x in s.query(m.Alias)}
+        check("S2 — 두 파일의 id 가 겹쳐도 합침 뷰에서 갈라져 보인다(한 줄로 접히지 않는다)",
+              len(rows) == 3 and rows.get(1) == "DG2" and rows.get(1 + store.ID_BAND * 2) == "DUP", repr(rows))
+        stale = ""
+        try:                                          # 남의 줄을 고치려 하면 내 줄을 덮지 않고 0행 → 바로 드러난다
+            with _Session(eng) as s:
+                other = s.get(m.Alias, 1 + store.ID_BAND * 2)
+                other.target_id = "덮어쓰기 시도"
+                s.commit()
+        except Exception as e:  # noqa: BLE001 — StaleDataError(0행)
+            stale = type(e).__name__
+        check("S2 — 남의 파일 줄을 고치면 같은 id 의 내 줄을 덮지 않고 0행으로 드러난다(S4 에서 「요청」으로 안내)",
+              stale == "StaleDataError"
+              and sqlite3.connect(dp_path).execute("SELECT target_id FROM alias WHERE id=1").fetchone()[0] == "EQ-1",
+              stale)
+
+        # ── ⑥ 발견 1 — 기준정보는 공용 소유자 PC 한 대만 ──
+        with _Session(eng) as s:
+            rep = _central.sync_hulls(s)
+            hulls = s.execute(text("SELECT count(*) FROM hull")).scalar()
+        check("S2 발견1 — 부서 PC 는 기준정보를 쓰지 않는다(동기화를 건너뛰고 「읽기만」 사유를 준다)",
+              not rep.ok and "읽기만" in rep.reason and not rep.created and hulls == 0, repr(rep.reason))
+        check("S2 발견1 — 설정 화면이 보는 상태에 읽기 가능 여부가 담긴다",
+              _central.status()["writable"] is False and store.status()["mode"] == "split", repr(store.status()["owner"]))
+        blocked = ""
+        try:
+            with eng.begin() as cn:
+                cn.execute(text("INSERT INTO hull (id, stage) VALUES ('SN9999', '진수 전')"))
+        except Exception as e:  # noqa: BLE001 — StoreReadOnly 가 드라이버 예외로 감싸진다
+            blocked = str(e)
+        check("S2 발견1 — 부서 PC 가 기준정보 표에 쓰려 하면 거기서 멈춘다(남의 공용 파일에 조용히 들어가지 않는다)",
+              "읽기만" in blocked and not sqlite3.connect(co_path).execute(
+                  "SELECT count(*) FROM hull").fetchone()[0], blocked[:140])
+        with eng.begin() as cn:                                   # app_setting 은 부서 화면이 쓴다 — 막지 않는다
+            cn.execute(text("INSERT INTO app_setting (key, value) VALUES ('alert_days:ST', '14')"))
+        check("S2 발견1 — app_setting 은 막지 않는다(경보 일수·지표 범위를 부서 화면이 쓴다 — 소유자는 S4 에서 다시 본다)",
+              sqlite3.connect(co_path).execute("SELECT count(*) FROM app_setting").fetchone()[0] == 1)
+
+        # ── ⑦ 발견 3 — report_item 소유자 = 회의의 owner_dept_id ──
+        dept_mt, share_mt = m.Meeting(kind="dept", owner_dept_id="D3"), m.Meeting(kind="share", owner_dept_id=None)
+        other_mt = m.Meeting(kind="dept", owner_dept_id="D5", title="남의 부서 자료")
+        check("S2 발견3 — 회의자료 줄의 소유자는 회의의 owner_dept_id (비면 공용)",
+              _st.item_owner(dept_mt) == "D3" and _st.item_owner(share_mt) == store.SHARED
+              and store.report_item_owner("  ") == store.SHARED)
+        check("S2 발견3 — 내 부서 자료는 고치고, 공유회·남의 부서 자료는 고치지 않는다",
+              _st.may_edit(dept_mt) and not _st.may_edit(share_mt) and not _st.may_edit(other_mt))
+        try:
+            _st._require_editable(other_mt)
+            blocked = ""
+        except _st.StudioError as e:
+            blocked = str(e)
+        check("S2 발견3 — 남의 자료를 고치려 하면 한국어 사유로 막는다(S4 에서 「요청」으로 안내)",
+              "읽기만" in blocked and "남의 부서 자료" in blocked, blocked[:120])
+        check("S2 — 공유회 자료 자동 채움은 소유자가 아닌 PC 에서 조용히 넘어간다(화면을 열 때 불린다)",
+              _st.sync_share(_Session(eng), share_mt) == 0)
+
+        # ── ⑧ 공용 소유자 PC 로 바꾸면 기준정보를 쓸 수 있다 ──
+        os.environ["MEETING_OWNER"] = "공용"
+        os.environ["MEETING_DEPT"] = "D3"
+        check("S2 — 공용 소유자 PC 는 기준정보를 쓰고, 쓰는 파일이 공용 파일이다",
+              store.may_write_masters() and store.own_schema() == store.SCHEMA_CO
+              and store.dept_key() == "D3" and not store.may_write("D3"))
+        check("S2 — 전체 검색용 합본은 S6 — 자리만 있고 아직 붙이지 않는다",
+              store.combined_attachment() is None and paths.combined_db_path().name == paths.COMBINED_NAME)
+        check("S2 — MEETING_DEPT 없는 공용 PC 도 부서 표가 있는 파일 하나는 붙인다(이름은 ASCII)",
+              store.dept_file_name(store.SHARED) == "dept-none"
+              and all(p.name.isascii() for _, p in store.attachments()), repr(store.attachments()))
+
+        # ── ⑨ 결정 ⑩ 의 핵심 — 쓰는 파일은 **절대 NAS 가 아니다** ──
+        os.environ["MEETING_DATA_PATH"] = "\\\\nas01\\공유\\meeting"
+        paths.invalidate_cache()
+        sd, how = paths.store_dir_choice()
+        check("S2 — 데이터 폴더가 NAS 여도 소유자별 파일은 로컬에 둔다(NAS 위 DB 를 여럿이 열면 결정 ① 로 되돌아간다)",
+              not paths.is_network_path(sd) and "로컬" in how, f"{sd} / {how}")
+        os.environ["MEETING_STORE_PATH"] = str(tmp / "강제")
+        paths.invalidate_cache()
+        check("S2 — MEETING_STORE_PATH 로 쓰는 폴더를 못 박을 수 있다",
+              paths.store_dir_choice()[0] == tmp / "강제")
+        os.environ.pop("MEETING_STORE_PATH", None)
+
+        # ── ⑩ import 순서에 걸리지 않는다(app.models 를 app.db 보다 먼저 불러도 뜬다) ──
+        import subprocess
+        env = dict(os.environ, MEETING_OWNER="D3", MEETING_DATA_PATH=str(tmp / "순서"),
+                   PYTHONIOENCODING="utf-8")
+        p = subprocess.run([sys.executable, "-c", "import app.models; import app.db; app.db.init_db()"],
+                           cwd=str(Path(__file__).resolve().parent), env=env, capture_output=True, text=True)
+        check("S2 — split 모드에서 app.models 를 먼저 import 해도 죽지 않는다(합침 뷰는 첫 연결 때 만든다)",
+              p.returncode == 0, (p.stderr or "")[-200:])
+    finally:
+        if eng is not None:
+            eng.dispose()
+        for k, v in had.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        paths.invalidate_cache()
+
+
 def t_llm_c(c) -> None:
     t_llm()
 
@@ -3315,7 +3534,8 @@ def t_llm_c(c) -> None:
 # 묶음 순서 = 실행 순서. 앞 묶음이 만든 데이터를 뒤 묶음이 쓴다. tests/test_NN_*.py 도 이 순서를 따른다
 GROUPS = (t_masters_api, t_hub, t_llm_c, t_write_flow, t_carry, t_photos, t_metrics, t_meeting, t_export,
           t_knowledge, t_save_and_extract,          # 블록 ID 를 새로 쓰므로 뒤쪽에
-          t_unregistered, t_dashboard_report, t_settings, t_central, t_m9, t_m10, t_m11, t_m12, t_m13, t_f16_f21, t_events, t_storage, t_nas, t_free, t_free_link, t_free_scope, t_free_merge, t_free_adopt, t_edit_lock, t_free_ppt)
+          t_unregistered, t_dashboard_report, t_settings, t_central, t_m9, t_m10, t_m11, t_m12, t_m13, t_f16_f21, t_events, t_storage, t_nas, t_free, t_free_link, t_free_scope, t_free_merge, t_free_adopt, t_edit_lock, t_free_ppt,
+          t_store)            # M17 S2 — 임시 폴더에 제 파일을 만들어 쓰므로 맨 뒤에
 
 
 def main() -> int:

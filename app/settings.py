@@ -30,11 +30,28 @@ def _int(key: str, default: int) -> int:
 
 
 def database_url() -> str:
-    """SQLAlchemy URL. `MEETING_DATABASE_URL` 로 덮어쓸 수 있다(운영 PostgreSQL 전환 대비)."""
+    """SQLAlchemy URL. `MEETING_DATABASE_URL` 로 덮어쓸 수 있다(운영 PostgreSQL 전환 대비).
+
+    결정 ⑩(M17 S2): 소유자가 정해진 PC 는 `pc.db_path()` 가 빈 닻 파일(`store/_main.db`)을 주고,
+    실제 자료는 거기에 ATTACH 하는 소유자별 파일에 있다(`modules/store.py`).
+    """
     ov = cfg.value("MEETING_DATABASE_URL")
     if ov:
         return ov
     return f"sqlite:///{pc.db_path().as_posix()}"
+
+
+# ── 저장 소유자(결정 ⑩, M17 S2) ─
+# 값은 `MEETING_OWNER`("공용" 또는 부서 ID) · `MEETING_DEPT`(붙일 부서 파일). 둘 다 없으면 지금까지와 같은 단독 모드.
+# 판정과 지도는 전환 지점 `modules/store.py` 에 있다 — 여기서는 화면·점검이 쓰는 입구만 둔다.
+def store_mode() -> str:
+    from modules import store
+    return store.mode()
+
+
+def store_status() -> dict:
+    from modules import store
+    return store.status()
 
 
 # ── 저장(결정 ①) ─

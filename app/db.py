@@ -1,7 +1,10 @@
 """app/db.py — SQLAlchemy 엔진·세션·Base.
 
-DB 는 SQLite 단일 파일이고 위치만 망에 따라 바뀐다(`path_config.db_path`).
-테이블 생성은 `init_db()` 의 `create_all` — 기존 테이블은 건드리지 않는다(비파괴).
+DB 위치는 `config.paths.db_path()` 가 정한다. 테이블 생성은 `init_db()` 의 `create_all` —
+기존 테이블은 건드리지 않는다(비파괴).
+
+결정 ⑩(2026-11-30, M17 S2) — **소유자별 파일**. `MEETING_OWNER` 를 준 PC 는 빈 닻 파일을 열고
+소유자별 파일을 ATTACH 한다(`modules/store.py`). 소유자가 없으면 지금까지와 같은 `meeting.db` 하나다.
 """
 from __future__ import annotations
 
@@ -20,14 +23,18 @@ class Base(DeclarativeBase):
 
 def _make_engine(url: str) -> Engine:
     if url.startswith("sqlite"):
+        from modules import store
         eng = create_engine(url, connect_args={"check_same_thread": False})
 
         @event.listens_for(eng, "connect")
         def _fk_on(dbapi_conn, _rec):  # noqa: ANN001
             cur = dbapi_conn.cursor()
-            cur.execute("PRAGMA foreign_keys = ON")
-            # 결정 ①(2026-11-13): NAS(SMB) 위 SQLite 하나를 여러 PC 가 쓴다 — WAL 은 네트워크 드라이브에서 깨지므로
-            # 롤백 저널(DELETE)로 고정하고, 다른 PC 가 쓰는 중이면 잠깐 기다린다. 쓰기 순서는 앱 잠금 파일이 맡는다(4-b).
+            # split 모드(결정 ⑩)에서는 파일을 넘는 외래키를 SQLite 가 못 본다(실측: no such table: dp.department).
+            # 제약 DDL 은 각 파일에 남지만 검사는 끈다 — 참조 무결성은 서비스 코드가 지킨다.
+            cur.execute("PRAGMA foreign_keys = " + ("OFF" if store.is_split() else "ON"))
+            # 저널은 롤백(DELETE)로 고정한다 — 네트워크 드라이브에서 WAL 이 깨지기 때문(결정 ①).
+            # split 모드(결정 ⑩)에서는 파일이 로컬이고 한 PC 만 쓰므로 기다릴 일이 없지만, 저널·대기 설정은
+            # single 모드와 같게 두어 두 모드가 같은 모양으로 열리게 한다. 쓰기 순서는 S4 의 「쓰기 차례」가 맡는다.
             cur.execute("PRAGMA journal_mode = DELETE")
             cur.execute(f"PRAGMA busy_timeout = {settings.DB_BUSY_TIMEOUT_MS}")
             cur.close()
@@ -37,6 +44,12 @@ def _make_engine(url: str) -> Engine:
 
 
 engine = _make_engine(settings.database_url())
+
+# 결정 ⑩ — 소유자별 파일 배선(ATTACH · 합침 뷰 · 쓰기 라우팅). single 모드면 아무것도 하지 않는다.
+if settings.database_url().startswith("sqlite"):
+    from modules import store as _store
+    _store.install(engine)
+
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
@@ -51,9 +64,17 @@ if settings.DB_LOCK and settings.database_url().startswith("sqlite"):
 
 
 def init_db() -> None:
-    """모든 모델 테이블 생성(없는 것만)."""
-    from app import models  # noqa: F401  — 모델 등록 부수효과
+    """모든 모델 테이블 생성(없는 것만).
 
+    split 모드(결정 ⑩)에서는 **소유자별 파일마다 그 파일의 표만** 만든다 — 닻 파일(main)에는 표를
+    만들지 않는다. 표가 main 에 생기면 수식 없는 이름이 거기로 가 소유자별 파일이 무용지물이 된다.
+    """
+    from app import models  # noqa: F401  — 모델 등록 부수효과
+    from modules import store
+
+    if store.is_split():
+        store.prepare()
+        return
     _drop_changed_tables()          # 모양이 바뀐 임시 표는 먼저 버리고(아래) — create_all 이 새 모양으로 만든다
     Base.metadata.create_all(engine)
     _add_missing_columns()

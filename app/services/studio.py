@@ -106,11 +106,30 @@ def item_ids(s: Session, it: m.ReportItem) -> list[str]:
     return [it.block_id] if it.block_id else []
 
 
+def item_owner(mt: m.Meeting) -> str:
+    """발견 3(결정 ⑩, M17 S2) — 이 회의의 회의자료 줄(`report_item`)은 **누구 파일**에 들어가나.
+
+    회의의 `owner_dept_id` 로 정한다: 값이 있으면 그 부서, 비어 있으면(공유회·팀장 정보회의) 공용.
+    """
+    from modules import store
+    return store.report_item_owner(mt.owner_dept_id)
+
+
+def may_edit(mt: m.Meeting) -> bool:
+    """이 PC 가 이 회의의 자료를 고칠 수 있는가 — 단독 모드면 늘 그렇다."""
+    from modules import store
+    return store.may_write(item_owner(mt))
+
+
 def _require_editable(mt: m.Meeting) -> None:
     if mt.kind not in EDITABLE:
         raise StudioError("이 회의는 스튜디오에서 고치지 않습니다.")
     if mt.status == "종료":
         raise StudioError("끝난 회의의 자료는 고칠 수 없습니다.")
+    if not may_edit(mt):            # 발견 3 — 남의 소유 자료는 고치지 않는다(S4 에서 「요청」으로 안내)
+        from modules import store
+        raise StudioError(store.readonly_reason(item_owner(mt))
+                          + f" — {KINDS.get(mt.kind, mt.kind)}{(' · ' + mt.title) if mt.title else ''}")
 
 
 def _touched(mt: m.Meeting) -> None:
@@ -181,8 +200,12 @@ def _submitted(s: Session, mt: m.Meeting, dept_id: str) -> tuple[m.Meeting | Non
 
 
 def sync_share(s: Session, mt: m.Meeting) -> int:
-    """종결 요청 이슈를 공유회에 자동으로 넣는다(발행·종료 뒤에는 그대로). 넣은 수."""
-    if mt.kind != "share" or mt.status in ("발행", "종료"):
+    """종결 요청 이슈를 공유회에 자동으로 넣는다(발행·종료 뒤에는 그대로). 넣은 수.
+
+    화면을 **열 때** 불리므로(`/meetings/{id}` GET), 소유자가 아닌 PC 에서는 사유를 띄우지 않고
+    조용히 0 을 돌려준다 — 공유회 자료는 공용 소유자 PC 가 채운다(발견 3).
+    """
+    if mt.kind != "share" or mt.status in ("발행", "종료") or not may_edit(mt):
         return 0
     have = set(deck_block_ids(deck(s, mt)))
     n = 0

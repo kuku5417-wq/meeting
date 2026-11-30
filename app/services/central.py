@@ -170,7 +170,15 @@ def _clean(v) -> str:
 
 
 def sync_hulls(s: Session) -> SyncReport:
-    """pjtlist → hull(+선종·선주·자매선). 만들거나 고치기만 하고 지우지 않는다."""
+    """pjtlist → hull(+선종·선주·자매선). 만들거나 고치기만 하고 지우지 않는다.
+
+    결정 ⑩ 발견 1(M17 S2): 이 함수는 **모든 PC 의 서버 시작 때** 돈다(`app/main.py`). 기준정보
+    (`hull`·`owner`·`ship_type`·`sister_group`)는 공용 파일이므로 **공용 소유자 PC 한 대만** 고친다.
+    아닌 PC 는 쓰지 않고 「읽기만」 사유를 돌려준다 — 서버 창과 설정 화면 「마지막 동기화」에 그대로 나온다.
+    """
+    from modules import store
+    if not store.may_write_masters():
+        return SyncReport(False, store.readonly_reason(store.SHARED) + " (호선 동기화를 건너뜁니다)")
     pj = load_pjtlist()
     if pj is None:
         return SyncReport(False, _read("pjtlist")[1] or "pjtlist 를 읽지 못했습니다")
@@ -209,8 +217,10 @@ def sync_hulls(s: Session) -> SyncReport:
 
 
 def status() -> dict:
-    """설정 화면용 — 파일 위치·수정 시각·행 수·사유."""
-    out = {"dir": str(pc.get_central_parquet_dir())}
+    """설정 화면용 — 파일 위치·수정 시각·행 수·사유 (+ 발견 1: 이 PC 가 기준정보를 쓸 수 있는지)."""
+    from modules import store
+    out = {"dir": str(pc.get_central_parquet_dir()), "writable": store.may_write_masters(),
+           "store": store.status()}
     for name in ("pjtlist", "milestone"):
         p = pc.central_parquet(name)
         rows, reason = _read(name)
