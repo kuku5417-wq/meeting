@@ -97,6 +97,8 @@ config/settings.py   전환 지점 — 망(shi.json 의 net)·비밀(.env 직접
 config/paths.py      전환 지점 — 경로 계층 (<base>/meeting, DB·사진·내보내기)
 modules/llm_client.py 전환 지점 — LLM 어댑터·폴백 체인
 modules/nas.py       전환 지점 — NAS 접속 (도메인 로그인 → 아이디·비번 3회, 못 붙으면 쓰기 차단)
+modules/store.py     전환 지점 — 저장 소유자(결정 ⑩). MEETING_OWNER 없으면 single(지금 방식),
+                     주면 split(소유자별 파일 + 합침 뷰). 머리글에 실측 제약 4가지가 있다
 sn_util.py           ensure_sn — 호선 SN2511 정규화 (dcost 동일본 스냅샷, pandas 제거)
 _netcheck.py         설치 때 망 판정 — SHI_NET → .claude/shi.json → 자동 감지. 프록시 주소는 secret/.env 에서만
 _freeport.py         빈 포트 찾기 (run.bat·실행 파일이 쓴다, 127.0.0.1)
