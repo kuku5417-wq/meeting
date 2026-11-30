@@ -4923,6 +4923,255 @@ def t_s6(c) -> None:
         paths.invalidate_cache()
 
 
+def t_s7(c) -> None:
+    """결정 ⑩ M17 S7 — 이전 스크립트(`scripts/split_store.py`): 지금 한 파일을 소유자별로 가른다.
+
+    임시 폴더에 **single 모드 DB** 를 차려 자료를 넣고 가른 뒤 ① 계획이 소유자 지도와 같은지
+    ② 합쳐 읽은 결과가 가르기 전과 행 수·내용이 같은지 ③ 한 줄이 두 파일에 없는지
+    ④ 다시 돌려도 중복이 없는지 ⑤ id 가 그대로인지 ⑥ 가른 결과를 split 모드 앱이 읽는지를 본다.
+    """
+    import hashlib
+    import shutil
+    import sqlite3
+    import tempfile as _tf
+    from datetime import date as _date
+
+    from sqlalchemy import text
+    from sqlalchemy.orm import Session as _Session
+
+    import config.paths as paths
+    from app import db as appdb
+    from app import models as m
+    from modules import store
+    from scripts import split_store as ss
+
+    missing_rule = [t for t in ss.all_tables() if not ss.owner_sql(t)[0]]
+    check("S7 — 가르는 규칙이 소유자 지도의 표를 모두 덮는다(빠진 표가 없다)",
+          not missing_rule and len(ss.all_tables()) == len(set(store.SHARED_ONLY) | set(store.DEPT_ONLY)
+                                                          | set(store.SPLIT_TABLES)),
+          repr(missing_rule))
+
+    had = {k: os.environ.get(k) for k in ("MEETING_OWNER", "MEETING_DEPT", "MEETING_DATA_PATH",
+                                          "MEETING_STORE_PATH")}
+    tmp = Path(_tf.mkdtemp(prefix="meeting_s7_"))
+    store_dir = tmp / "store"
+    engines = []
+    try:
+        os.environ.pop("MEETING_OWNER", None)
+        os.environ.pop("MEETING_DEPT", None)
+        os.environ["MEETING_DATA_PATH"] = str(tmp / "data")
+        os.environ["MEETING_STORE_PATH"] = str(tmp / "single")
+        paths.invalidate_cache()
+
+        # ── 가르기 전: single 모드 DB 한 파일 ──
+        src = tmp / "data" / "meeting.db"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        e0 = appdb._make_engine(f"sqlite:///{src.as_posix()}")
+        engines.append(e0)
+        appdb.Base.metadata.create_all(e0)
+        with _Session(e0) as s:
+            s.add_all([m.Department(id="D3", name="자재부", code="MAT", order_no=30),
+                       m.Department(id="D5", name="전장부", code="ELE", order_no=50),
+                       m.Week(id="2026-W43", start_date=_date(2026, 10, 19),
+                              end_date=_date(2026, 10, 25))])
+            s.flush()
+            sec3 = m.Section(week_id="2026-W43", department_id="D3")
+            s.add_all([sec3, m.Section(week_id="2026-W43", department_id="D5")])
+            s.flush()
+            s.add_all([
+                m.Block(id="ISS-2026-7001", block_type="issue", title="카고펌프 누유", status="진행",
+                        owner_department_id="D3", created_week_id="2026-W43"),
+                m.Block(id="ISS-2026-7002", block_type="issue", title="배전반 경보", status="진행",
+                        owner_department_id="D5", created_week_id="2026-W43"),
+                m.Memo(id="MEMO-S7-1", section_id=sec3.id, raw_text="원본 메모"),
+                m.Alias(text="S7-DG2", target_kind="installed_equipment", target_id="EQ-1"),
+                m.AppSetting(key="alert_days:GT", value="14"),
+                m.AppSetting(key="metric_range_weeks", value="8"),
+                m.AppSetting(key="metric_range_weeks:D3", value="6"),
+                m.Photo(id="PH-S7-1", file_path="photos/s7.jpg", sha256="s7-sha"),
+                m.Photo(id="PH-S7-2", file_path="photos/s7b.jpg", sha256="s7-sha-b"),  # 어디에도 안 붙은 사진
+            ])
+            s.flush()
+            s.add_all([m.Closure(block_id="ISS-2026-7001", action_text="조치했다",
+                                 requested_week_id="2026-W43", decision="승인"),
+                       m.PhotoLink(photo_id="PH-S7-1", block_id="ISS-2026-7001")])
+            mt3 = m.Meeting(week_id="2026-W43", kind="dept", title="자재부 자료", owner_dept_id="D3")
+            share = m.Meeting(week_id="2026-W43", kind="share", title="공유회")
+            s.add_all([mt3, share])
+            s.flush()
+            s.add(m.MeetingVersion(meeting_id=mt3.id, version=1, snapshot_json="{}"))
+            d1 = m.Directive(meeting_id=share.id, dept_id="D3", text="확인해주세요",
+                             due_week_id="2026-W44")
+            s.add(d1)
+            s.flush()
+            s.add(m.Directive(meeting_id=share.id, dept_id="D3", text="확인했습니다",
+                              due_week_id="2026-W44", status="완료", reports_id=d1.id))
+            s.commit()
+            meeting_ids = sorted(x[0] for x in s.execute(text("SELECT id FROM meeting")).all())
+        e0.dispose()
+
+        # ── ① dry-run 은 아무것도 쓰지 않는다 ──
+        plan = ss.split(src, store_dir, apply=False)["plan"]
+        check("S7 — dry-run 이 기본이다(아무 파일도 만들지 않고 무엇이 어디로 가는지만 보여 준다)",
+              not store_dir.exists() or not list(store_dir.glob("*.db")),
+              repr(sorted(q.name for q in store_dir.glob("*.db")) if store_dir.exists() else "폴더 없음"))
+        rows = plan["rows"]
+        check("S7 — 계획이 소유자 지도와 같다(부서 줄은 그 부서, 공유회 줄·팀 기본 설정은 공용)",
+              rows.get(("block", "D3")) == 1 and rows.get(("block", "D5")) == 1
+              and rows.get(("meeting", "D3")) == 1 and rows.get(("meeting", store.SHARED)) == 1
+              and rows.get(("meeting_version", "D3")) == 1
+              and rows.get(("app_setting", "D3")) == 1 and rows.get(("app_setting", store.SHARED)) == 2
+              and rows.get(("directive", store.SHARED)) == 1 and rows.get(("directive", "D3")) == 1
+              and rows.get(("closure", "D3")) == 1 and rows.get(("alias", store.SHARED)) == 1,
+              repr(sorted((f"{t}/{o}", n) for (t, o), n in rows.items())))
+        blocked = ""
+        try:
+            ss.split(src, store_dir, apply=True)
+        except SystemExit as ex:
+            blocked = str(ex)
+        check("S7 — 주인을 알 수 없는 줄이 있으면 `--apply` 가 멈춘다(어디에 둘지 사람이 정한다)",
+              "주인 미정" in blocked and plan["unassigned"].get("photo") == 1
+              and (not store_dir.exists() or not list(store_dir.glob("*.db"))),
+              f"{blocked[:90]} / 미정 {plan['unassigned']}")
+
+        shared_err = ""
+        try:
+            ss.split(src, store_dir, apply=True, unassigned=store.SHARED)
+        except SystemExit as ex:
+            shared_err = str(ex)
+        check("S7 — 미정 줄을 공용에 둘 수 없다(부서 표를 공용에 넣으면 주인 없는 파일이 생긴다)",
+              "부서 ID" in shared_err and (not store_dir.exists()
+                                           or not list(store_dir.glob("*.db"))), shared_err[:110])
+
+        # ── ② 가른다 ──
+        src_before = (src.stat().st_mtime_ns, src.stat().st_size,
+                      hashlib.sha256(src.read_bytes()).hexdigest())
+        rep = ss.split(src, store_dir, apply=True, unassigned="D3")
+        v = rep["verify"]
+        check("S7 — 원본 `meeting.db` 는 한 글자도 바뀌지 않는다(읽기 전용 — 원칙 1)",
+              (src.stat().st_mtime_ns, src.stat().st_size,
+               hashlib.sha256(src.read_bytes()).hexdigest()) == src_before, "해시·시각·크기 그대로")
+        check("S7 완료기준 — 가른 뒤 **합쳐 읽은 결과**가 가르기 전과 행 수·내용이 같다",
+              v["same"] and v["rows"] == rep["plan"]["total"] and v["rows"] > 20
+              and not v["count_diff"] and not v["content_diff"],
+              f"{v['rows']}행 / 계획 {rep['plan']['total']}행 / {v['count_diff']} {v['content_diff']}")
+        check("S7 — 한 줄은 한 파일에만 있다(낡은 사본이 그 소유자의 게시본을 가리지 않게)",
+              v["one_file_per_row"], repr(v["dupes"][:3]))
+        names = sorted(q.name for q in store_dir.glob("*.db"))
+        check("S7 — 소유자별 파일 + 빈 닻 파일이 생기고, 공용 표는 공용 파일에만 있다",
+              names == ["_main.db", "dept-D3.db", "dept-D5.db", "shared.db"]
+              and not sqlite3.connect(str(store_dir / "_main.db")).execute(
+                  "SELECT count(*) FROM sqlite_master WHERE type='table'").fetchone()[0]
+              and "department" in set(store.tables_for(store.SCHEMA_CO))
+              and "department" not in set(store.tables_for(store.SCHEMA_DP)), repr(names))
+        again_err = ""
+        try:
+            ss.split(src, store_dir, apply=True, unassigned="D3")
+        except SystemExit as ex:
+            again_err = str(ex)
+        check("S7 — 이미 파일이 있는 작업 폴더에는 `--again` 없이 쓰지 않는다(섞이지 않게)",
+              "--again" in again_err, again_err[:110])
+        rep2 = ss.split(src, store_dir, apply=True, unassigned="D3", again=True)
+        check("S7 — 다시 돌려도 중복이 없다(PK 가 같은 줄만 건너뛴다)",
+              not rep2["moved"] and sum(rep2["already"].values()) == v["rows"]
+              and rep2["verify"]["ok"], f"새로 {sum(rep2['moved'].values())} / 이미 "
+              f"{sum(rep2['already'].values())}")
+        con = sqlite3.connect(str(store_dir / "dept-D3.db"))
+        try:
+            kept = sorted(x[0] for x in con.execute("SELECT id FROM meeting"))
+            kept_blk = [x[0] for x in con.execute("SELECT id FROM block")]
+        finally:
+            con.close()
+        check("S7 — id 를 다시 매기지 않는다(옛 정수 id·ID 문자열 그대로 — 원칙 8)",
+              kept and kept[0] in meeting_ids and kept_blk == ["ISS-2026-7001"],
+              f"{kept} / {kept_blk}")
+        pub_dir = paths.get_publish_dir()
+        check("S7 — **게시 폴더는 건드리지 않는다**(올리는 일은 `store.publish()` 만 한다 — 남의 판을 "
+              "덮지 않고 판 보관·쓰기 차례·게시 기록을 거친다)",
+              not list(pub_dir.glob("*.db")) and not list(pub_dir.glob("*.tmp")),
+              repr(sorted(q.name for q in pub_dir.iterdir())))
+
+        # ── ③ 가른 결과를 각 PC 에 나눠 주고, **처음 켤 때 자기 파일이 올라가는지** 본다 ──
+        def as_pc(owner, sub, *copy):
+            """그 PC 가 된다 — 작업 폴더에서 **자기 파일만** 복사한다(남의 파일은 두지 않는다)."""
+            d = tmp / sub
+            d.mkdir(exist_ok=True)
+            for nm in copy:
+                shutil.copy2(store_dir / nm, d / nm)
+            os.environ["MEETING_OWNER"] = owner
+            os.environ["MEETING_STORE_PATH"] = str(d)
+            paths.invalidate_cache()
+            store.forget_cache()
+            store.prepare()                  # 빈 공용 파일·닻 파일은 앱이 만든다
+            return d
+
+        as_pc(store.SHARED, "pc-plan", "shared.db")
+        pub_plan = store.publish(force=True)
+        as_pc("D5", "pc-D5", "dept-D5.db")
+        pub_d5 = store.publish(force=True)
+        check("S7 — 가른 뒤 각 PC 를 처음 켜면 **자기 파일이 그대로 게시된다**(첫 게시가 막히지 않는다)",
+              pub_plan.get("published") == ["shared"] and pub_d5.get("published") == ["dept-D5"]
+              and not pub_plan.get("failed") and not pub_d5.get("failed"),
+              f"{pub_plan.get('published')} {pub_plan.get('skipped')} / {pub_d5.get('published')}")
+
+        pc3 = as_pc("D3", "pc-D3", "dept-D3.db")
+        e3 = appdb._make_engine(f"sqlite:///{paths.db_path().as_posix()}")
+        store.install(e3)
+        engines.append(e3)
+        with _Session(e3) as s:
+            mine = [x[0] for x in s.execute(text("SELECT id FROM block ORDER BY id")).all()]
+            mine_meet = [x[0] for x in s.execute(
+                text("SELECT title FROM meeting ORDER BY id")).all()]
+        check("S7 — 가른 파일을 split 모드 앱이 **그대로 읽는다**(내 부서 자료가 보인다)",
+              mine == ["ISS-2026-7001"] and mine_meet == ["자재부 자료"], f"{mine} / {mine_meet}")
+        got = store.fetch(force=True)
+        with _Session(e3) as s:
+            allb = [x[0] for x in s.execute(text("SELECT id FROM block ORDER BY id")).all()]
+            meets = sorted((x[0], x[1] or "") for x in s.execute(
+                text("SELECT kind, owner_dept_id FROM meeting")).all())
+            depts = s.execute(text("SELECT count(*) FROM department")).scalar()
+            alert = store.setting_value(s, "alert_days:GT")
+        check("S7 — 받아오기 뒤 남의 부서 자료·기준정보·공용 설정도 보인다(합본)",
+              allb == ["ISS-2026-7001", "ISS-2026-7002"] and depts == 2 and alert == "14",
+              f"{allb} / 부서 {depts} / 경보 {alert}")
+        check("S7 — 회의 줄이 **둘로 보이지 않는다**(같은 PK 는 한 번만 — 내 파일이 이긴다)",
+              meets == [("dept", "D3"), ("share", "")] and len(got.get("failed", [])) == 0,
+              f"{meets} / {got.get('fetched')}")
+
+        # ── ④ 운영 자료·NAS 를 건드리지 않는 받침 ──
+        os.environ.pop("MEETING_DATA_PATH", None)
+        paths.invalidate_cache()
+        rc_nodata = ss.main(["--db", str(src), "--out", str(store_dir)])
+        os.environ["MEETING_DATA_PATH"] = str(tmp / "data")
+        paths.invalidate_cache()
+        check("S7 — `MEETING_DATA_PATH` 없이 돌리면 멈춘다(기본값이 운영 폴더다)",
+              rc_nodata == 2, f"종료 코드 {rc_nodata}")
+        rc_unc = ss.main(["--db", str(src), "--out", r"\\\\nas\\share\\store"])
+        check("S7 — 가른 파일을 네트워크 경로에 두지 않는다(결정 ⑩ — 로컬에서 쓰고 게시만 올린다)",
+              rc_unc == 2, f"종료 코드 {rc_unc}")
+        rc_unc_src = ss.main(["--db", r"\\\\nas\\share\\meeting.db", "--out", str(tmp / "x")])
+        check("S7 — NAS 위 원본은 로컬로 복사해서 주라고 알려 준다(SQLite 가 UNC 를 URI 로 못 연다)",
+              rc_unc_src == 2 and not (tmp / "x").exists(), f"종료 코드 {rc_unc_src}")
+        live = paths.store_dir_choice()[0]
+        rc_live = ss.main(["--db", str(src), "--out", str(live), "--apply"])
+        check("S7 — 쓰는 store 폴더를 작업 폴더로 쓰지 않는다(남의 파일이 내 폴더에 쌓이지 않게)",
+              rc_live == 2, f"종료 코드 {rc_live} / {live}")
+        fresh = tmp / "dry"
+        rc_dry = ss.main(["--db", str(src), "--out", str(fresh)])
+        check("S7 — dry-run 은 **폴더조차 만들지 않는다**(아무것도 쓰지 않는다)",
+              rc_dry == 0 and not fresh.exists(), f"종료 코드 {rc_dry} / 폴더 {fresh.exists()}")
+    finally:
+        for e in engines:
+            e.dispose()
+        for k, val in had.items():
+            if val is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = val
+        paths.invalidate_cache()
+        store.forget_cache()
+
+
 def t_llm_c(c) -> None:
     t_llm()
 
@@ -4931,7 +5180,7 @@ def t_llm_c(c) -> None:
 GROUPS = (t_masters_api, t_hub, t_llm_c, t_write_flow, t_carry, t_photos, t_metrics, t_meeting, t_export,
           t_knowledge, t_save_and_extract,          # 블록 ID 를 새로 쓰므로 뒤쪽에
           t_unregistered, t_dashboard_report, t_settings, t_central, t_m9, t_m10, t_m11, t_m12, t_m13, t_f16_f21, t_events, t_storage, t_nas, t_free, t_free_link, t_free_scope, t_free_merge, t_free_adopt, t_edit_lock, t_free_ppt,
-          t_store, t_publish, t_s4, t_s5, t_s6)   # M17 S2·S3·S4·S5·S6 — 임시 폴더에 제 파일을 만들어 쓰므로 맨 뒤에
+          t_store, t_publish, t_s4, t_s5, t_s6, t_s7)   # M17 S2~S7 — 임시 폴더에 제 파일을 만들어 쓰므로 맨 뒤에
 
 
 def main() -> int:

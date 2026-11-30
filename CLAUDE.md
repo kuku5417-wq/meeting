@@ -124,7 +124,10 @@ app/
   static/            css/, js/, vendor/
 scripts/             seed_masters.py (CSV → DB, 다시 실행해도 중복 없음), seed_demo.py (시연용 가상 사례 — 운영 DB 금지),
                      migrate_sections.py (옛 섹션 → 회의자료 판, --dry-run 먼저, 다시 실행해도 중복 없음),
-                     fix_department_names.py (자리표시 「부서 1」~ → department.csv 실제 이름 + 부서 회의자료 제목, 부서만 — 운영 DB 용)
+                     fix_department_names.py (자리표시 「부서 1」~ → department.csv 실제 이름 + 부서 회의자료 제목, 부서만 — 운영 DB 용),
+                     split_store.py (M17 S7 이전 — meeting.db 한 파일 → 소유자별 파일. 기본 dry-run, --apply 로만 쓰고
+                     가른 뒤 합쳐 읽은 결과를 스스로 대조한다. 원본은 읽기 전용, 작업 폴더는 쓰는 store 와 분리,
+                     게시 폴더는 건드리지 않는다 — 올리는 일은 store.publish() 만. 순서는 docs/10 8장)
 ```
 데이터는 저장소 밖 `<base>/meeting/` (meeting.db, photos/, exports/).
 ```
