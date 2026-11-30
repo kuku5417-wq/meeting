@@ -54,10 +54,41 @@ def store_status() -> dict:
     return store.status()
 
 
+# ── 게시(결정 ⑩, M17 S3) ─
+# 로컬에서 쓴 소유자 파일을 게시 폴더(사내망이면 NAS)로 올린다 — `.tmp` 에 쓰고 이름 바꾸기.
+# 게시할 때마다 직전 판이 쌓이므로 그것이 백업 역할을 한다(`PUBLISH_KEEP` 개만 남긴다).
+PUBLISH = (cfg.value("MEETING_PUBLISH") or "on").strip().lower() not in ("off", "0", "false", "no")
+PUBLISH_KEEP = _int("MEETING_PUBLISH_KEEP", 30)                 # 몇 판을 남기나(기본 30판)
+# ⚠ 판은 **게시 횟수**로 세므로, 많이 저장하는 날에는 30판이 몇 시간치일 수 있다(2026-11-30 S3 리뷰 지적).
+#   날짜 단위 이력은 `db_guard` 의 하루 백업(DB_BACKUP_KEEP 개, split 모드에서는 로컬 store/backups)이 맡는다.
+#   「시간당 1판 + 일 1판」처럼 간격을 두고 남길지는 업무 결정이라 관제에 올렸다 — 기본값은 결정 ⑩ 그대로 30판.
+PUBLISH_DELAY_SEC = _int("MEETING_PUBLISH_DELAY_SEC", 3)        # 저장 뒤 이만큼 모아서 한 번에 올린다(사람을 기다리게 하지 않는다)
+PUBLISH_RETRY_SEC = _int("MEETING_PUBLISH_RETRY_SEC", 60)       # 끊겨서 못 올렸으면 이 주기로 다시 시도
+
+
+def publish_status() -> dict:
+    """화면·점검이 보는 「마지막 게시 시각」."""
+    from modules import store
+    return store.publish_status()
+
+
 # ── 저장(결정 ①) ─
 DB_BUSY_TIMEOUT_MS = _int("MEETING_DB_BUSY_TIMEOUT_MS", 5000)   # 다른 PC 가 쓰는 중일 때 기다리는 시간
 DB_BACKUP_KEEP = _int("MEETING_DB_BACKUP_KEEP", 14)             # 매일 백업 몇 개를 남기나
-DB_LOCK = (cfg.value("MEETING_DB_LOCK") or "on").strip().lower() not in ("off", "0", "false", "no")   # NAS 잠금 파일(4-b)
+_DB_LOCK_CFG = (cfg.value("MEETING_DB_LOCK") or "on").strip().lower() not in ("off", "0", "false", "no")
+
+
+def _db_lock_on() -> bool:
+    """NAS 쓰기 잠금(결정 ① 4-b)을 쓰나.
+
+    결정 ⑩ S3 — **split 모드에서는 쓰지 않는다**: 쓰는 파일이 로컬이고 한 PC 만 쓰므로 막을 것이 없고,
+    NAS 가 끊긴 동안 잠금 파일을 만들지 못해 **입력 자체가 죽는 것**을 피한다(docs/10 §5 「없애는 것」).
+    """
+    from modules import store
+    return _DB_LOCK_CFG and not store.is_split()
+
+
+DB_LOCK = _db_lock_on()
 DB_LOCK_WAIT_SEC = _int("MEETING_DB_LOCK_WAIT_SEC", 30)         # 다른 PC 가 저장 중일 때 기다리는 최대 초
 DB_LOCK_STALE_SEC = _int("MEETING_DB_LOCK_STALE_SEC", 120)      # 이보다 오래된 잠금은 주인 없는 것으로 보고 정리
 EDIT_LOCK_MIN = _int("MEETING_EDIT_LOCK_MIN", 10)               # 자료 하나 = 한 명씩(15-7). 이 분 동안 입력이 없으면 풀린다

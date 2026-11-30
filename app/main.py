@@ -100,18 +100,43 @@ def _say(msg: str) -> None:
     print(_safe_console(msg, getattr(sys.stdout, "encoding", None)), flush=True)
 
 
-def _start_db() -> None:
-    """DB 준비 + 오늘 백업·무결성(결정 ①) + 호선 동기화. NAS 에 붙은 뒤에 부른다."""
+def _guard_and_publish(state) -> None:
+    """오늘 백업·무결성(결정 ①)과 게시 준비(결정 ⑩ S3). 어느 쪽이 실패해도 서버는 뜬다.
+
+    S2 인계 — split 모드에서 점검 대상은 빈 닻 파일이 아니라 `store.attachments()` 의
+    **소유자 파일 하나하나**다(`db_guard.guarded_files()`). 닻 파일은 표가 없어 늘 ok 라 거짓 안심이 된다.
+    """
     from config import paths as pc
-    init_db()
+
     from app.services import db_guard
+    from modules import store
     if settings.database_url().startswith("sqlite"):
-        g = db_guard.daily(pc.db_path(), pc.get_backup_dir())
-        if g["made"]:
-            _say(f"[meeting] 오늘 백업: {g['backup']}  · 무결성: {g['integrity']}")
-        if g["integrity"] != "ok":
-            _say(f"[meeting] 주의: DB 무결성 점검 실패: {g['integrity']} — 어제 백업({pc.get_backup_dir()})으로 되돌릴지 확인하세요")
-        app.state.db_guard = g
+        try:
+            files = db_guard.guarded_files()
+            g = db_guard.daily_all(files, pc.get_backup_dir())
+            if g["made"]:
+                _say(f"[meeting] 오늘 백업: {len(g['files'])}개 ({g['backup']})  · 무결성: {g['integrity']}")
+            if g["integrity"] != "ok":
+                _say(f"[meeting] 주의: DB 무결성 점검 실패: {g['integrity']} — 어제 백업({pc.get_backup_dir()})으로 되돌릴지 확인하세요")
+            state.db_guard = g
+        except OSError as e:  # noqa: BLE001 — 백업 폴더가 안 보여도(끊김) 입력은 계속돼야 한다
+            _say(f"[meeting] 백업·무결성 점검을 건너뜀: {type(e).__name__}: {e}")
+    try:
+        from app.db import SessionLocal
+        from app.services import locks as _locks
+        _locks.sweep()                       # 주인 없는 편집 잠금 파일 정리(S3 — 표였던 것이 파일이 됐다)
+        if store.start_publisher(SessionLocal):
+            st = store.publish_status()
+            _say(f"[meeting] 게시: {st['dir']}  (소유자 {st['owner']} · {st['name']}.db · 판 {st['keep']}개 보관)")
+            _say(f"[meeting] {st['text']}")
+    except Exception as e:  # noqa: BLE001 — 게시는 덤이다. 못 올려도 로컬 입력은 그대로 남는다
+        _say(f"[meeting] 게시를 시작하지 못했습니다: {type(e).__name__}: {e}")
+
+
+def _start_db() -> None:
+    """DB 준비 + 오늘 백업·무결성(결정 ①) + 게시(결정 ⑩) + 호선 동기화. NAS 에 붙은 뒤에 부른다."""
+    init_db()
+    _guard_and_publish(app.state)
     _sync_hulls_on_start()
     app.state.nas_blocked = ""
 
@@ -125,22 +150,24 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     _say(f"[meeting] 데이터 폴더: {d}  ({source})")   # 어느 DB·사진 폴더를 쓰는지 서버 창에서 바로 확인
     # 단계 5: 사내망이면 NAS 에 붙은 뒤에 DB 를 연다. 못 붙으면 **DB 를 건드리지 않고** 연결 화면만 띄운다
     #         (로컬로 폴백해 각자 PC 에 자료가 쌓이는 일을 막는다)
+    from modules import store
     ok_nas, msg_nas = nas.ensure_connected()
-    _app.state.nas_blocked = "" if ok_nas else msg_nas
-    if not ok_nas:
+    # 결정 ⑩ S3 — split 모드는 **로컬에 쓰고 완결된 판만 올린다**. 그래서 NAS 가 없어도 일을 막지 않는다:
+    # 입력은 로컬 소유자 파일에 그대로 쌓이고, 다시 붙으면 밀린 것이 올라간다(`modules/store.publish`).
+    # single 모드(사내 반입 1차)는 지금까지와 같다 — NAS 에 붙기 전에는 DB 를 열지 않는다(단계 5).
+    offline_ok = store.is_split()
+    _app.state.nas_offline = "" if ok_nas else msg_nas
+    _app.state.nas_blocked = "" if (ok_nas or offline_ok) else msg_nas
+    if not ok_nas and not offline_ok:
         _say(f"[meeting] NAS: {msg_nas} — 브라우저에서 「NAS 연결」 화면이 먼저 열립니다")
         yield
         return
-    _say(f"[meeting] NAS: {msg_nas}")
+    if ok_nas:
+        _say(f"[meeting] NAS: {msg_nas}")
+    else:
+        _say(f"[meeting] NAS: {msg_nas} — 로컬에 쓰고 다시 붙으면 게시합니다(결정 ⑩)")
     init_db()
-    from app.services import db_guard
-    if settings.database_url().startswith("sqlite"):
-        g = db_guard.daily(pc.db_path(), pc.get_backup_dir())
-        if g["made"]:
-            _say(f"[meeting] 오늘 백업: {g['backup']}  · 무결성: {g['integrity']}")
-        if g["integrity"] != "ok":
-            _say(f"[meeting] 주의: DB 무결성 점검 실패: {g['integrity']} — 어제 백업({pc.get_backup_dir()})으로 되돌릴지 확인하세요")
-        _app.state.db_guard = g
+    _guard_and_publish(_app.state)
     _sync_hulls_on_start()
     yield
 
@@ -236,7 +263,27 @@ def healthz(request: Request) -> dict:
     from app.db import SessionLocal
     with SessionLocal() as s:
         s.execute(text("SELECT 1"))
-    return {"ok": True, "env": settings.ENV_LABEL, "week": weeks.current().id}
+    pub = settings.publish_status()
+    return {"ok": True, "env": settings.ENV_LABEL, "week": weeks.current().id,
+            "store": pub["mode"], "publish": pub["text"],
+            "nas_offline": getattr(request.app.state, "nas_offline", "")}
+
+
+@app.get("/api/store/publish")
+def api_publish_status() -> dict:
+    """「마지막 게시 시각」 — 설정 화면과 점검이 본다(결정 ⑩ S3)."""
+    return {"ok": True, "publish": settings.publish_status()}
+
+
+@app.post("/api/store/publish")
+def api_publish_now() -> dict:
+    """지금 게시한다 — 평소에는 저장할 때마다 저절로 올라가고, 끊겼다가 붙었을 때 눌러 쓴다.
+
+    실패해도 500 을 내지 않는다 — 로컬 파일은 그대로이고 사유만 돌려준다.
+    """
+    from modules import store
+    out = store.publish(force=True)
+    return {"ok": bool(out["ok"]), "result": out, "publish": settings.publish_status()}
 
 
 @app.get("/")
@@ -526,7 +573,9 @@ def _settings(request: Request, s: Session, **over) -> HTMLResponse:
     last = central.LAST_SYNC
     from app.services import alerts as _al
     from modules import nas
-    ctx = dict(depts=settings_svc.departments(s), usage=settings_svc.usage(s), errs=[], msg="", nas=nas.status(), alert_defaults=_al.defaults(s),
+    ctx = dict(depts=settings_svc.departments(s), usage=settings_svc.usage(s), errs=[], msg="", nas=nas.status(),
+               publish=settings.publish_status(),          # 결정 ⑩ S3 — 「마지막 게시 시각」
+               alert_defaults=_al.defaults(s),
                range_weeks=metrics_range(s),
                central=central.status(), last=last,
                not_in=last["report"].not_in_pjtlist if last.get("report") else [],

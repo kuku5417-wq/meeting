@@ -115,17 +115,9 @@ class MeetingVersion(Base):
     snapshot_json: Mapped[str] = mapped_column(Text)
 
 
-class EditLock(Base):
-    """자료 하나 = 한 명씩 편집 (결정 ⑦ 15-7, 2026-11-24).
-
-    로그인이 없어 **브라우저 표(token)**로 사람을 가른다(브라우저마다 하나, 같은 브라우저의 여러 탭은 한 사람).
-    `touched_at` 이 10분(EDIT_LOCK_MIN) 넘게 그대로면 주인 없는 것으로 보고 다음 사람이 가져간다 —
-    창을 그냥 닫아도 자료가 잠긴 채 남지 않는다.
-    """
-    __tablename__ = "edit_lock"
-    meeting_id: Mapped[int] = mapped_column(ForeignKey("meeting.id"), primary_key=True)
-    token: Mapped[str] = mapped_column(String(40))          # 구분용 난수. 누구인지·어디인지는 담지 않는다
-    touched_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+# 편집 잠금(15-7)은 **표가 아니다** — 결정 ⑩ M17 S3 에서 `edit_lock` 표를 없애고
+# 데이터 폴더(사내망이면 NAS)의 **잠금 파일 하나 = 자료 하나**로 옮겼다(`app/services/locks.py`).
+# 이유: 잠금은 여러 PC 가 함께 봐야 뜻이 있는데, 소유자별 파일은 로컬이라 남이 볼 수 없다(docs/10 발견 2).
 
 
 class ReportItem(Base):

@@ -35,6 +35,17 @@ main  = store/_main.db   빈 닻 파일 — 표가 없다(ATTACH 를 걸기 위�
 3. **파일을 넘는 외래키는 SQLite 가 못 본다** — `no such table: dp.department`.
    그래서 split 모드는 `PRAGMA foreign_keys = OFF` 다(제약 DDL 은 남지만 검사하지 않는다).
 
+## 게시 (S3, 2026-11-30)
+
+로컬에서 쓴 **내 소유자 파일 하나**를 게시 폴더(사내망이면 NAS)로 올린다.
+
+- `<이름>.db.tmp` 에 쓰고 **`os.replace`** 로 이름을 바꾼다 → NAS 에는 **완결된 판만** 존재한다.
+- 이름을 바꾸기 전에 직전 판을 `published/versions/<이름>-<시각>.db` 로 남긴다(기본 30판).
+  **게시할 때마다 쌓이므로 이것이 백업 역할**이다.
+- 끊김·권한 실패에 **죽지 않는다** — 로컬 파일은 그대로 두고 사유만 적어 두고 다음 기회에 다시 올린다.
+- **남의 파일은 올리지 않는다** — 부서 PC 는 `shared.db` 를 게시하지 않는다(공용 PC 의 판을 덮을 수 있다).
+- 올릴 때가 됐는지는 **로컬 파일의 mtime** 으로 본다 — 실패하면 기록하지 않으므로 저절로 다시 대상이 된다.
+
 ## S4 로 넘긴 것 (여기서 하지 않는다)
 
 - **정수 PK 가 파일마다 1 부터 늘어난다** — 두 파일의 `alias.id` 가 같은 값일 수 있다(S4: ID 규칙).
@@ -45,7 +56,14 @@ main  = store/_main.db   빈 닻 파일 — 표가 없다(ATTACH 를 걸기 위�
 """
 from __future__ import annotations
 
+import json
+import os
 import re
+import shutil
+import sqlite3
+import threading
+import time
+from datetime import datetime
 from pathlib import Path
 
 from config import paths as pc
@@ -72,8 +90,7 @@ MASTER_TABLES = frozenset({
 # 공용 — 회의·판·승인
 SHARED_ONLY = MASTER_TABLES | {
     "week", "meeting", "meeting_version", "meeting_comment", "directive", "meeting_candidate", "case_card",
-    "edit_lock",        # 15-7 편집 잠금 — S3 에서 NAS 잠금 파일로 옮기면 이 표는 사라진다(발견 2)
-}
+}   # 편집 잠금(`edit_lock`)은 표가 아니다 — S3 에서 NAS 잠금 파일로 옮겼다(발견 2, `app/services/locks.py`)
 # 부서 — 자기 작성물. `closure` 는 위 설명대로 부서 소유로 둔다(S4 에서 다시 본다)
 DEPT_ONLY = frozenset({
     "section", "memo", "block", "section_block", "block_history", "block_event", "source_span",
@@ -356,8 +373,327 @@ def install(engine) -> None:
         return prepare_statement(statement), parameters
 
 
+# ── 게시 (S3) ───────────────────────────────────────────────────────────────
+PUBLISH_STATE_NAME = "publish.json"     # 로컬에만 두는 게시 기록(언제·어떤 판을 올렸나)
+_pub_mutex = threading.Lock()           # 게시는 한 번에 하나만(배경 스레드와 수동 게시가 겹치지 않게)
+_pub_wake = threading.Event()           # 저장이 끝나면 깨운다
+_pub_thread: threading.Thread | None = None
+
+
+def own_name() -> str | None:
+    """이 PC 가 **쓰는** 파일 이름 — `shared` 또는 `dept-D3`. single 모드면 None."""
+    own = owner_key()
+    if not own:
+        return None
+    return "shared" if own == SHARED else dept_file_name(own)
+
+
+def own_file() -> tuple[str, Path] | None:
+    """게시 대상 — (이름, 로컬 파일). **내 소유자 파일 하나뿐**이다.
+
+    부서 PC 도 `shared.db` 를 로컬에 함께 열지만(공용 표를 읽기 위해) **게시하지 않는다** —
+    올리면 공용 PC 가 올린 판을 덮어 「한 파일 한 소유자」가 깨진다.
+    """
+    name = own_name()
+    return (name, pc.owner_db_path(name)) if name else None
+
+
+def publish_state_path() -> Path:
+    return pc.get_store_dir() / PUBLISH_STATE_NAME
+
+
+def read_publish_state() -> dict:
+    """게시 기록을 읽는다 — 없거나 깨졌으면 빈 기록(다시 올리면 된다)."""
+    try:
+        d = json.loads(publish_state_path().read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_publish_state(d: dict) -> None:
+    """로컬 기록도 `.tmp` → 이름 바꾸기 — 반쯤 쓴 json 이 남지 않게."""
+    p = publish_state_path()
+    tmp = p.with_suffix(".tmp")
+    try:
+        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, p)
+    except OSError:
+        pass                        # 기록을 못 써도 게시 자체는 이미 끝났다 — 다음에 다시 올릴 뿐이다
+
+
+def _stamp(p: Path) -> tuple[int, int] | None:
+    """파일이 바뀌었는지 보는 표 — (수정 시각ns, 크기). 파일이 없으면 None."""
+    try:
+        st = p.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def is_pending(name: str, src: Path, state: dict | None = None) -> bool:
+    """올릴 것이 밀려 있나 — 로컬 파일이 마지막으로 올린 판과 다르면 올릴 때다."""
+    st = state if state is not None else read_publish_state()
+    rec = (st.get("files") or {}).get(name)
+    mt = _stamp(src)
+    if mt is None:
+        return False                                    # 아직 파일이 없다(쓴 적이 없다)
+    return not rec or list(rec.get("src_stamp") or []) != list(mt)
+
+
+class _PublishStop(Exception):
+    """올리지 않고 멈춘 이유 — 사람이 읽을 한 줄(깨진 파일 등). 밖으로 새지 않는다."""
+
+
+def _quick_check(p: Path) -> str:
+    """사본이 온전한가 — 온전하면 빈 문자열, 아니면 사유.
+
+    깨진 사본을 올리면 게시 폴더의 **좋은 직전 판이 판 보관으로 밀려난다**(S3 리뷰 지적).
+    `quick_check` 는 전체 점검보다 훨씬 싸서 저장마다 돌려도 된다.
+    """
+    try:
+        con = sqlite3.connect(str(p))
+        try:
+            row = con.execute("PRAGMA quick_check").fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        return f"{type(e).__name__}: {e}"
+    got = (row[0] if row else "결과 없음") or "결과 없음"
+    return "" if got == "ok" else got
+
+
+def snapshot(src: Path, dst: Path) -> None:
+    """일관된 사본 — SQLite 백업 API 라 쓰는 중이어도 반쯤 쓴 상태가 섞이지 않는다."""
+    con = sqlite3.connect(str(src))
+    try:
+        out = sqlite3.connect(str(dst))
+        try:
+            con.backup(out)
+        finally:
+            out.close()
+    finally:
+        con.close()
+
+
+def _version_name(name: str, when: datetime) -> str:
+    return f"{name}-{when:%Y%m%d-%H%M%S}.db"
+
+
+def _keep_version(dst: Path, name: str, keep: int, when: datetime) -> Path | None:
+    """이름을 바꾸기 **전의** 판을 보관 폴더로 남긴다 — 게시마다 쌓여 백업이 된다.
+
+    먼저 하드링크를 걸어 본다(같은 공유 안이면 바이트를 다시 보내지 않는다). 안 되면 복사한다.
+    실패해도 게시는 계속한다 — 판 보관은 덤이고, 못 남겨도 직전 판은 게시 폴더에 그대로 있다.
+    돌려준 경로는 **게시가 실패하면 되돌리는 데** 쓴다(아래 `publish`) — 이름 바꾸기가 실패했는데 판만 쌓이면
+    재시도마다 같은 직전 판이 쌓여 **좋은 이력이 같은 사본으로 밀려난다**(2026-11-30 S3 리뷰 지적).
+    """
+    if keep <= 0 or not dst.exists():
+        return None
+    vdir = pc.get_publish_versions_dir()
+    stem = _version_name(name, when)[:-3]
+    target = vdir / f"{stem}.db"
+    for i in range(1, 100):                 # 같은 초에 두 번 게시해도 덮지 않는다(이름순 = 시간순을 지킨다)
+        if not target.exists():
+            break
+        target = vdir / f"{stem}_{i:02d}.db"
+    try:
+        try:
+            os.link(dst, target)            # 공유 안 하드링크 — 네트워크로 다시 보내지 않는다
+        except (OSError, NotImplementedError, AttributeError):
+            shutil.copyfile(dst, target)
+        return target
+    except OSError:
+        try:
+            target.unlink(missing_ok=True)  # 반쯤 쓴 판을 남기지 않는다
+        except OSError:
+            pass
+        return None
+
+
+def prune_versions(name: str, keep: int) -> list[str]:
+    """보관 판이 `keep` 개를 넘으면 오래된 것부터 지운다(이름에 시각이 있어 이름순 = 시간순)."""
+    try:
+        olds = sorted(pc.get_publish_versions_dir().glob(f"{name}-*.db"))
+    except OSError:
+        return []
+    gone = []
+    for q in olds[:-keep] if len(olds) > keep else []:
+        try:
+            q.unlink()
+            gone.append(q.name)
+        except OSError:
+            pass
+    return gone
+
+
+def publish(force: bool = False, keep: int | None = None, when: datetime | None = None) -> dict:
+    """로컬 소유자 파일을 게시 폴더로 올린다 — `.tmp` 에 쓰고 `os.replace`.
+
+    **예외를 올리지 않는다.** 끊김·권한 실패는 사유를 담아 돌려주고 로컬 파일은 그대로 둔다
+    (다음 기회에 `is_pending()` 이 다시 참이라 저절로 재시도된다).
+    """
+    out: dict = {"mode": mode(), "ok": True, "published": [], "skipped": [], "failed": [],
+                 "at": None, "dir": "", "versions": [], "removed": []}
+    tgt = own_file()
+    if tgt is None:
+        out["skipped"].append("single 모드 - 게시할 소유자 파일이 없습니다")
+        return out
+    from app import settings as app_settings
+    keep = app_settings.PUBLISH_KEEP if keep is None else keep
+    name, src = tgt
+    when = when or datetime.now()
+    with _pub_mutex:
+        state = read_publish_state()
+        if _stamp(src) is None:
+            out["skipped"].append(f"{name} - 아직 쓴 적이 없습니다")
+            return out
+        if not force and not is_pending(name, src, state):
+            out["skipped"].append(f"{name} - 바뀐 것이 없습니다")
+            return out
+        local_tmp = src.with_suffix(".publish.tmp")
+        dst_tmp = None
+        try:
+            dst = pc.published_db_path(name)
+            out["dir"] = str(dst.parent)
+            if not dst.parent.is_dir():
+                raise OSError(f"게시 폴더가 보이지 않습니다: {dst.parent}")
+            if dst.exists() and dst.resolve() == src.resolve():
+                out["skipped"].append(f"{name} - 게시 폴더가 쓰는 폴더와 같습니다")
+                return out
+            mt = _stamp(src)                            # 사본을 뜨기 직전의 모양을 기록한다
+            try:
+                snapshot(src, local_tmp)                # ① 로컬에서 일관된 사본을 뜬다
+                bad = _quick_check(local_tmp)           # ② 깨진 것을 올리지 않는다(올리면 좋은 판이 밀려난다)
+            except sqlite3.Error as e:                  # 파일이 아예 DB 가 아니면 사본 뜨기부터 실패한다
+                bad = f"{type(e).__name__}: {e}"
+            if bad:
+                raise _PublishStop(f"{name}.db 가 깨져 있어 올리지 않았습니다 ({bad}) - "
+                                   "store/backups 의 어제 백업으로 되돌린 뒤 다시 켜 주세요")
+            dst_tmp = dst.with_name(dst.name + ".tmp")
+            shutil.copyfile(local_tmp, dst_tmp)         # ③ 게시 폴더에 .tmp 로 올린다
+            ver = _keep_version(dst, name, keep, when)  # ④ 직전 판을 보관(덤 - 실패해도 계속)
+            try:
+                os.replace(dst_tmp, dst)                # ⑤ 이름 바꾸기 = 이 순간부터 새 판
+            except OSError:
+                if ver is not None:                     # 못 바꿨으면 방금 쌓은 판도 되돌린다(중복이 쌓이지 않게)
+                    try:
+                        ver.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                raise
+            dst_tmp = None
+            out["removed"] = prune_versions(name, keep)
+            if ver is not None:
+                out["versions"].append(ver.name)
+            at = when.isoformat(timespec="seconds")
+            state.setdefault("files", {})[name] = {
+                "at": at, "src_stamp": list(mt or ()), "size": dst.stat().st_size, "to": str(dst)}
+            state["last_at"], state["last_error"] = at, ""
+            out["published"].append(name)
+            out["at"] = at
+        except (OSError, sqlite3.Error, _PublishStop) as e:
+            # sqlite3.Error 는 OSError 가 아니다 — 로컬 파일이 깨져 `snapshot()` 이 실패하면 여기로 와야
+            # 사유가 화면에 남는다(2026-11-30 S3 리뷰 지적). 「예외를 올리지 않는다」가 이 함수의 계약이다.
+            reason = str(e) if isinstance(e, _PublishStop) else f"{type(e).__name__}: {e}"
+            out["ok"] = False
+            out["failed"].append({"name": name, "reason": reason})
+            state["last_error"] = reason
+            state["last_try"] = when.isoformat(timespec="seconds")
+            if dst_tmp is not None:                     # 반쯤 올린 .tmp 는 치운다(게시 폴더에 쓰레기를 남기지 않는다)
+                try:
+                    dst_tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        finally:
+            try:
+                local_tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            _write_publish_state(state)
+    return out
+
+
+def publish_status() -> dict:
+    """화면·점검이 보는 「마지막 게시 시각」 — 값만 담고 아무것도 올리지 않는다."""
+    tgt = own_file()
+    st = read_publish_state()
+    out = {"mode": mode(), "owner": owner_key() or "단독", "on": False, "name": "",
+           "dir": "", "at": "", "ago_min": None, "pending": False, "keep": 0, "versions": 0,
+           "last_error": st.get("last_error", ""), "text": "게시하지 않습니다 (단독 모드)"}
+    if tgt is None:
+        return out
+    from app import settings as app_settings
+    name, src = tgt
+    rec = (st.get("files") or {}).get(name) or {}
+    out.update(on=bool(app_settings.PUBLISH), name=name, keep=int(app_settings.PUBLISH_KEEP),
+               at=rec.get("at", ""), pending=is_pending(name, src, st))
+    try:
+        out["dir"] = str(pc.get_publish_dir())
+        out["versions"] = len(list(pc.get_publish_versions_dir().glob(f"{name}-*.db")))
+    except OSError:
+        pass
+    if out["at"]:
+        try:
+            out["ago_min"] = max(0, int((datetime.now()
+                                         - datetime.fromisoformat(out["at"])).total_seconds() // 60))
+        except ValueError:
+            out["ago_min"] = None
+    at_txt = (out["at"] or "").replace("T", " ")
+    out["text"] = ((f"마지막 게시 {at_txt}" if at_txt else "아직 게시한 적이 없습니다")
+                   + (" · 올릴 것이 밀려 있습니다" if out["pending"] else ""))
+    if out["last_error"] and out["pending"]:
+        out["text"] += f" ({out['last_error'][:60]})"
+    return out
+
+
+def mark_dirty() -> None:
+    """저장이 끝났다 — 배경 스레드를 깨운다(사람은 기다리지 않는다)."""
+    _pub_wake.set()
+
+
+def _publish_loop() -> None:
+    """저장이 끝나면 조금 모아서 한 번에 올리고, 못 올렸으면 주기적으로 다시 시도한다."""
+    from app import settings as app_settings
+    delay = max(0, int(app_settings.PUBLISH_DELAY_SEC))
+    retry = max(5, int(app_settings.PUBLISH_RETRY_SEC))
+    while True:
+        woken = _pub_wake.wait(retry)
+        _pub_wake.clear()
+        if woken and delay:
+            time.sleep(delay)                   # 연달아 저장할 때 한 번만 올린다
+            _pub_wake.clear()
+        try:
+            publish()
+        except Exception as e:  # noqa: BLE001 — 배경 스레드가 죽으면 다시 올릴 사람이 없다
+            print(f"[meeting] 게시 실패(배경): {type(e).__name__}: {e}", flush=True)
+
+
+def start_publisher(session_factory=None) -> bool:
+    """저장할 때마다 게시한다 — 세션 공장에 이벤트를 달고 배경 스레드를 띄운다.
+
+    `app/main.py` 가 서버 시작 때 부른다. single 모드·게시 끔(`MEETING_PUBLISH=off`)이면 아무것도 하지 않는다.
+    """
+    global _pub_thread
+    from app import settings as app_settings
+    if not is_split() or not app_settings.PUBLISH:
+        return False
+    if session_factory is not None and not getattr(session_factory, "_meeting_publish_hooked", False):
+        from sqlalchemy import event
+
+        @event.listens_for(session_factory, "after_commit")
+        def _after_commit(_session):  # noqa: ANN001
+            mark_dirty()
+        session_factory._meeting_publish_hooked = True      # noqa: SLF001 — 두 번 달지 않게
+    if _pub_thread is None or not _pub_thread.is_alive():
+        _pub_thread = threading.Thread(target=_publish_loop, name="meeting-publish", daemon=True)
+        _pub_thread.start()
+    mark_dirty()                    # 지난번에 못 올린 것이 있으면 지금 올린다
+    return True
+
+
 def status() -> dict:
     """설정 화면·check_env 용 한 줄 요약."""
     return {"mode": mode(), "owner": owner_key() or "단독", "dept": dept_key(),
-            "masters_writable": may_write_masters(),
+            "masters_writable": may_write_masters(), "publish": publish_status(),
             "files": [{"schema": s, "path": str(p), "exists": p.exists()} for s, p in attachments()]}

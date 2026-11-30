@@ -34,18 +34,24 @@ STORE_SUBDIR = "store"              # 로컬에서 쓰는 소유자별 파일
 PUBLISH_SUBDIR = "published"        # 게시된 판(S3 에서 NAS 로 바뀐다)
 STORE_MAIN_NAME = "_main.db"        # 빈 닻 파일 — 표가 없고 ATTACH 를 걸기 위한 자리
 COMBINED_NAME = "_combined.db"      # 전체 검색용 합본(S6) — 파생물이라 지워도 다시 만든다
+PUBLISH_VERSIONS_SUBDIR = "versions"   # 게시된 판 보관(S3) — 게시할 때마다 직전 판이 쌓인다
+LOCK_SUBDIR = "locks"               # 편집 잠금 파일(S3, 발견 2) — 여러 PC 가 함께 보는 곳
 
 _ensured: set[Path] = set()
 
 
 def _ensure(d: Path) -> Path:
-    """디렉토리 생성 (프로세스당 1회만 시도)."""
+    """디렉토리 생성 — **만든 뒤에만** 기억한다(성공한 폴더는 프로세스당 1회만 시도).
+
+    실패를 기억하면 NAS 가 끊긴 채로 서버를 켠 PC 에서 `published/`·`locks/` 가 **다시 붙어도 영구히**
+    안 만들어진다(2026-11-30 S3 리뷰 지적). 그래서 실패는 기억하지 않고 다음 호출에서 또 시도한다.
+    """
     if d not in _ensured:
         try:
             d.mkdir(parents=True, exist_ok=True)
-        except Exception:  # noqa: BLE001 — 권한/NAS 미가용 → 실제 저장 시점에 표면화
+            _ensured.add(d)
+        except Exception:  # noqa: BLE001 — 권한/NAS 미가용 → 실제 저장 시점에 표면화(기억하지 않는다)
             pass
-        _ensured.add(d)
     return d
 
 
@@ -198,6 +204,24 @@ def published_db_path(name: str) -> Path:
     return get_publish_dir() / f"{name}.db"
 
 
+def get_publish_versions_dir() -> Path:
+    """게시할 때마다 쌓이는 **판** 보관 폴더 (S3) — 직전 판들이 여기 남아 백업 역할을 한다.
+
+    게시는 「.tmp 에 쓰고 os.replace」이므로 NAS 에는 완결된 판만 보인다. 이름을 바꾸기 **전의**
+    판을 여기에 남겨 두고, `MEETING_PUBLISH_KEEP` 개만 지킨다(기본 30).
+    """
+    return _ensure(get_publish_dir() / PUBLISH_VERSIONS_SUBDIR)
+
+
+def get_lock_dir() -> Path:
+    """편집 잠금 파일 폴더 (S3, docs/10 발견 2) — **여러 PC 가 함께 보는 곳**이라 데이터 폴더(사내망이면 NAS) 다.
+
+    자료 하나 = 파일 하나(`meeting-<id>.lock`). 내용은 브라우저 표와 시각뿐이고 **사람 이름·IP 는 담지 않는다**.
+    쓰는 DB 파일과 달리 잠금은 작고 원자적으로만 만들어·지우므로 NAS 에 두어도 깨질 것이 없다.
+    """
+    return _ensure(get_data_dir() / LOCK_SUBDIR)
+
+
 def combined_db_path() -> Path:
     """전체 검색용 합본 (S6) — 게시된 부서 파일을 모은 파생물."""
     return get_store_dir() / COMBINED_NAME
@@ -219,8 +243,15 @@ def get_export_dir() -> Path:
 
 
 def get_backup_dir() -> Path:
-    """DB 백업(매일 첫 실행, 결정 ①). 데이터 폴더 안 backups/ — 정본 DB 를 덮어쓰지 않는다."""
-    return _ensure(get_data_dir() / "backups")
+    """DB 백업(매일 첫 실행, 결정 ①). 데이터 폴더 안 backups/ — 정본 DB 를 덮어쓰지 않는다.
+
+    split 모드(결정 ⑩, S3)에서는 **로컬** store 폴더 안에 둔다. 두 가지 이유다 —
+    ① 같은 이름(`shared-YYYYMMDD.db`)으로 여러 PC 가 NAS 에 쓰면 서로 덮는다(「한 파일 한 소유자」 위반),
+    ② NAS 가 끊긴 동안에도 백업이 돌아야 한다. NAS 쪽 백업 역할은 **게시할 때마다 쌓이는 판**이 한다.
+    """
+    from modules import store
+    base = get_store_dir() if store.is_split() else get_data_dir()
+    return _ensure(base / "backups")
 
 
 def get_env_label() -> str:

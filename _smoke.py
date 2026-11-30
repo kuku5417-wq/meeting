@@ -864,14 +864,32 @@ def r_text(j) -> str:
     return str(j)[:160]
 
 
+from pathlib import Path as _P  # noqa: E402 — 잠금 검사가 쓴다
+
+
+def _smoke_tables() -> set:
+    from app.db import Base
+    return set(Base.metadata.tables)
+
+
+def _hostname() -> str:
+    import socket
+    return socket.gethostname()
+
+
 def t_edit_lock(c) -> None:
-    """결정 ⑦ 15-7 — 자료 하나는 한 명씩 편집(브라우저 표·10분 무입력 해제·놓기)."""
+    """결정 ⑦ 15-7 — 자료 하나는 한 명씩 편집(브라우저 표·10분 무입력 해제·놓기).
+
+    M17 S3(결정 ⑩, docs/10 발견 2) — 잠금은 **표가 아니라 NAS 잠금 파일**이다. 화면 계약(409·「다른 곳에서
+    편집 중」·10분)은 그대로이고, 아래 검사는 그 계약을 파일 잠금으로 다시 확인한다.
+    """
     from datetime import datetime, timedelta
 
     from sqlalchemy import select
 
     from app import models as m
     from app.db import SessionLocal
+    from app.services import locks as lk
 
     wk = "2026-W43"
     with SessionLocal() as s:
@@ -901,10 +919,18 @@ def t_edit_lock(c) -> None:
     r = c.post(f"/api/studio/{mid}/reorder", json={"ids": ids})
     check("15-7 — 표가 없는 요청은 막지 않는다(옛 화면·점검 도구)", r.status_code == 200 and r.json()["ok"], r.text[:120])
 
-    with SessionLocal() as s:                      # 10분 무입력 — 시간을 돌려 흉내 낸다
-        row = s.get(m.EditLock, mid)
-        row.touched_at = datetime.now() - timedelta(minutes=11)
-        s.commit()
+    lkp = lk.path(mid)
+    check("15-7 S3 — 잠금은 DB 표가 아니라 잠금 파일이다(자료 ID 가 이름, 내용은 표·시각)",
+          lkp.exists() and lkp.name == f"meeting-{mid}.lock"
+          and not hasattr(m, "EditLock") and "edit_lock" not in _smoke_tables(), str(lkp))
+    body = lkp.read_text(encoding="utf-8")
+    check("15-7 S3 — 잠금 파일에 사람 이름·PC 이름·IP 를 적지 않는다(최소수집)",
+          body.count("\t") == 1 and body.split("\t")[0] == "pc-a"
+          and not any(x in body for x in (_hostname(), "\\\\", "127.0.0.1")), body[:80])
+
+    old_at = datetime.now() - timedelta(minutes=11)      # 10분 무입력 — 적힌 시각과 파일 시각을 함께 돌린다
+    lkp.write_text(lk._body("pc-a", old_at), encoding="utf-8")
+    os.utime(lkp, (old_at.timestamp(), old_at.timestamp()))
     j = c.post(f"/api/studio/{mid}/claim", headers=B).json()
     check("15-7 — 10분 동안 입력이 없으면 다음 사람이 가져간다(창을 그냥 닫아도 잠기지 않는다)",
           j["lock"]["held"] and j["lock"]["mine"], repr(j["lock"]))
@@ -912,36 +938,48 @@ def t_edit_lock(c) -> None:
     check("15-7 — 이제는 먼저 쓰던 사람이 기다린다", r.status_code == 409, r.text[:120])
 
     c.post(f"/api/studio/{mid}/release", headers=B)
-    with SessionLocal() as s:
-        gone = s.get(m.EditLock, mid) is None
+    gone = not lkp.exists()
     j = c.post(f"/api/studio/{mid}/claim", headers=A).json()
-    check("15-7 — 창을 닫으면 바로 놓는다", gone and j["lock"]["mine"], f"{gone} / {j['lock']}")
+    check("15-7 — 창을 닫으면 바로 놓는다(잠금 파일이 사라진다)", gone and j["lock"]["mine"], f"{gone} / {j['lock']}")
     c.post(f"/api/studio/{mid}/release", headers=B)
-    with SessionLocal() as s:
-        still = s.get(m.EditLock, mid)
-    check("15-7 — 남의 편집을 대신 놓지는 못한다", still is not None and still.token == "pc-a",
-          repr(still and still.token))
+    still = lk._read(lkp)
+    check("15-7 — 남의 편집을 대신 놓지는 못한다", still is not None and still[0] == "pc-a",
+          repr(still and still[0]))
     c.post(f"/api/studio/{mid}/release", headers=A)
+    check("15-7 S3 — 주인 없는 잠금 파일은 서버 시작 때 정리된다(창을 그냥 닫은 파일이 쌓이지 않게)",
+          lk.claim(None, mid, "pc-c")["mine"] and lk.sweep(stale_sec=0) >= 1 and not lkp.exists())
+    check("15-7 S3 — 잠금 폴더가 보이지 않으면(NAS 끊김) 막지 않는다(입력이 죽는 쪽이 더 나쁘다)",
+          not lk._state(None, "pc-a")["held"] and not lk._create(_P("/없는폴더_x/y.lock"), "pc-a"))
+    empty = lkp.parent / "meeting-9991.lock"
+    empty.write_text("", encoding="utf-8")               # O_EXCL 로 만든 뒤 내용을 못 쓴 찌꺼기
+    junk = lkp.parent / "meeting-9991.lock.tmp"
+    junk.write_text("x", encoding="utf-8")
+    check("15-7 S3 — 표가 없는 빈 잠금 파일은 잠금이 아니다(아무도 풀 수 없는 10분 잠금이 되지 않게)",
+          not lk.state(None, 9991, "pc-a")["held"] and lk.claim(None, 9991, "pc-a")["mine"])
+    lk.release(None, 9991, "pc-a")
+    lk.sweep(stale_sec=0)
+    check("15-7 S3 — 반쯤 쓴 잠금 찌꺼기(.lock.tmp)도 정리한다", not junk.exists() and not empty.exists())
+    # 낡은 잠금을 두 사람이 동시에 가져가려 하면 **한쪽만** 이긴다(지우고 만들면 둘 다 잡은 것처럼 보였다)
+    import threading as _th
+    lkp.write_text(lk._body("pc-old", old_at), encoding="utf-8")
+    os.utime(lkp, (old_at.timestamp(), old_at.timestamp()))
+    gate, won = _th.Barrier(2), []
+    def _race(tok):
+        gate.wait()
+        if lk.claim(None, mid, tok)["mine"]:
+            won.append(tok)
+    ths = [_th.Thread(target=_race, args=(f"pc-{x}",)) for x in ("r1", "r2")]
+    for th in ths:
+        th.start()
+    for th in ths:
+        th.join()
+    holder = lk._read(lkp)
+    check("15-7 S3 — 낡은 잠금을 둘이 동시에 가져가면 한쪽만 이긴다(고유 이름으로 옮겨 가른다)",
+          len(won) == 1 and holder is not None and holder[0] == won[0], f"{won} / {holder}")
+    lk._drop(lkp)
 
-    # 옛 모양(「어디서」 칸이 있던 판)으로 만들어진 DB 도 혼자 고쳐진다 — 그 칸이 NOT NULL 이라 새 코드가 못 넣는다
-    import tempfile
-    from pathlib import Path as _P
-
-    from sqlalchemy import create_engine, text
-
-    from app.db import Base, _drop_changed_tables
-    tmp = _P(tempfile.mkdtemp()) / "old.db"
-    eng = create_engine(f"sqlite:///{tmp}")
-    with eng.begin() as conn:
-        conn.execute(text("CREATE TABLE edit_lock (meeting_id INTEGER PRIMARY KEY, token VARCHAR(40) NOT NULL, "
-                          "label VARCHAR(64) NOT NULL, touched_at DATETIME NOT NULL)"))
-    _drop_changed_tables(eng)
-    Base.metadata.tables["edit_lock"].create(eng)
-    with eng.begin() as conn:
-        cols = {r[1] for r in conn.execute(text("PRAGMA table_info(edit_lock)"))}
-    eng.dispose()
-    check("15-7 — 옛 모양으로 만들어진 잠금 표는 혼자 새 모양이 된다(SQLite 는 칸을 못 뺀다)",
-          cols == {"meeting_id", "token", "touched_at"}, repr(sorted(cols)))
+    with SessionLocal() as s:                     # 표가 사라졌어도 자료는 그대로 읽힌다(계약 확인)
+        check("15-7 S3 — 잠금 표를 없애도 회의자료는 그대로다", s.get(m.Meeting, mid) is not None)
 
 
 def _field_oid(c, mid, iid, field) -> str:
@@ -3538,6 +3576,171 @@ def t_store(c) -> None:
         paths.invalidate_cache()
 
 
+def t_publish(c) -> None:
+    """결정 ⑩ M17 S3 — 게시(로컬 → 게시 폴더, `.tmp` → 이름 바꾸기 · 판 보관 · 끊김 내성)와
+    `db_guard` 가 **진짜 소유자 파일**을 보는지(S2 인계: 빈 닻 파일을 보면 「무결성 ok」가 거짓 안심이다)."""
+    import sqlite3
+    import tempfile as _tf
+    from datetime import date as _date
+
+    import config.paths as paths
+    from app import settings as app_settings
+    from app.services import db_guard
+    from modules import store
+
+    # ── ① single 모드(기본) — 게시할 것이 없다 ──
+    check("S3 — single 모드는 게시하지 않는다(올릴 소유자 파일이 없다)",
+          store.own_file() is None and store.publish(force=True)["skipped"] and "단독" in store.publish_status()["text"],
+          repr(store.publish_status()["text"]))
+    check("S3 — single 모드는 지금처럼 쓰기 잠금(결정 ① 4-b)을 쓴다", app_settings._db_lock_on())
+
+    had = {k: os.environ.get(k) for k in ("MEETING_OWNER", "MEETING_DEPT", "MEETING_DATA_PATH",
+                                          "MEETING_STORE_PATH")}
+    tmp = Path(_tf.mkdtemp(prefix="meeting_pub_"))
+    try:
+        os.environ["MEETING_OWNER"] = "D3"                      # 자재부 PC
+        os.environ.pop("MEETING_DEPT", None)
+        os.environ["MEETING_STORE_PATH"] = str(tmp / "local")   # 쓰는 폴더(로컬) — 끊김을 흉내 내도 안 움직인다
+        os.environ["MEETING_DATA_PATH"] = str(tmp / "nas")      # 게시 폴더(사내망이면 NAS)
+        paths.invalidate_cache()
+        store.prepare()
+        name, src = store.own_file()
+        check("S3 — 게시 대상은 내 소유자 파일 하나뿐이다(부서 PC 는 공용 파일을 올리지 않는다)",
+              name == "dept-D3" and src.exists()
+              and {s for s, _ in store.attachments()} == {store.SCHEMA_DP, store.SCHEMA_CO}, name)
+        check("S3 — split 모드는 쓰기 잠금을 쓰지 않는다(NAS 가 끊겨도 입력이 죽지 않게)",
+              not app_settings._db_lock_on())
+        check("S3 — split 모드 백업은 로컬 store 폴더 안이다(PC 마다 같은 이름으로 NAS 에 쌓으면 서로 덮는다)",
+              not paths.is_network_path(paths.get_backup_dir())
+              and paths.get_backup_dir().parent == paths.get_store_dir(), str(paths.get_backup_dir()))
+
+        # ── ② 첫 게시 — 완결된 판만 보인다 ──
+        r1 = store.publish()
+        dst = paths.published_db_path(name)
+        check("S3 — 저장한 것이 게시 폴더로 올라간다", r1["ok"] and r1["published"] == [name] and dst.exists(), repr(r1))
+        check("S3 — 게시 중간 상태가 남지 않는다(.tmp → os.replace)",
+              not list(dst.parent.glob("*.tmp")) and not list(src.parent.glob("*.publish.tmp")),
+              repr([q.name for q in dst.parent.glob("*")]))
+        con = sqlite3.connect(str(dst))
+        integ = con.execute("PRAGMA integrity_check").fetchone()[0]
+        ntab = con.execute("SELECT count(*) FROM sqlite_master WHERE type='table'").fetchone()[0]
+        con.close()
+        check("S3 — 게시된 파일은 열어서 바로 읽히는 완결된 판이다", integ == "ok" and ntab > 10, f"{integ} / {ntab}")
+        st1 = store.publish_status()
+        check("S3 — 화면에 보여 줄 「마지막 게시 시각」이 있다",
+              "마지막 게시" in st1["text"] and not st1["pending"] and st1["at"], repr(st1["text"]))
+
+        r2 = store.publish()
+        check("S3 — 바뀐 것이 없으면 다시 올리지 않는다", r2["ok"] and not r2["published"] and r2["skipped"], repr(r2))
+
+        # ── ③ 판 보관 — 게시마다 직전 판이 쌓인다(이것이 백업 역할) ──
+        def bump(n):
+            os.utime(src, (src.stat().st_atime, src.stat().st_mtime + 60 * n))   # 다시 저장한 것처럼
+        vdir = paths.get_publish_versions_dir()
+        bump(1)
+        r3 = store.publish(keep=2)
+        check("S3 — 게시할 때마다 직전 판이 쌓인다(판 보관 = 백업)",
+              r3["ok"] and len(list(vdir.glob(f"{name}-*.db"))) == 1, repr([q.name for q in vdir.glob('*')]))
+        for i in range(2, 6):
+            bump(i)
+            store.publish(keep=2)
+        left = sorted(q.name for q in vdir.glob(f"{name}-*.db"))
+        check("S3 — 판은 설정 개수만 남는다(오래된 것부터 지운다)", len(left) == 2, repr(left))
+        check("S3 — 판 보관 폴더에도 반쯤 쓴 파일이 없다", not list(vdir.glob("*.tmp")))
+
+        # ── ④ 끊김 — 죽지 않고 로컬에 남는다 ──
+        (tmp / "blocker").write_text("파일이라서 폴더가 될 수 없다", encoding="utf-8")
+        os.environ["MEETING_DATA_PATH"] = str(tmp / "blocker" / "meeting")      # NAS 가 안 보이는 상황
+        paths.invalidate_cache()
+        bump(9)
+        r4 = store.publish()
+        check("S3 — 게시 폴더가 안 보이면(끊김·권한) 죽지 않고 사유만 남긴다",
+              not r4["ok"] and r4["failed"] and not r4["published"], repr(r4["failed"])[:140])
+        check("S3 — 끊긴 동안에도 로컬 입력은 그대로다", src.exists() and src.stat().st_size > 0)
+        st2 = store.publish_status()
+        check("S3 — 밀려 있다는 것이 화면에 보인다",
+              st2["pending"] and "밀려" in st2["text"] and st2["last_error"], repr(st2["text"])[:140])
+
+        # ── ⑤ 다시 붙으면 밀린 것이 올라간다 ──
+        os.environ["MEETING_DATA_PATH"] = str(tmp / "nas")
+        paths.invalidate_cache()
+        before = dst.stat().st_mtime_ns
+        r5 = store.publish()
+        check("S3 — 다시 붙이면 밀린 것이 올라간다",
+              r5["ok"] and r5["published"] == [name] and dst.stat().st_mtime_ns != before, repr(r5)[:140])
+        check("S3 — 올린 뒤에는 밀린 것이 없다", not store.publish_status()["pending"])
+
+        # ── ⑥ 리뷰 지적 — 깨진 사본은 올리지 않는다(올리면 게시 폴더의 좋은 판이 밀려난다) ──
+        keep_bytes = src.read_bytes()
+        before_pub = dst.read_bytes()
+        nver = len(list(vdir.glob(f"{name}-*.db")))
+        src.write_bytes(b"this is not a database" * 50)
+        r6 = store.publish(force=True)
+        check("S3 — 로컬 파일이 깨졌으면 예외 없이 사유만 돌려주고 올리지 않는다(sqlite3 오류도 받는다)",
+              not r6["ok"] and r6["failed"] and "깨져" in r6["failed"][0]["reason"], repr(r6["failed"])[:160])
+        check("S3 — 깨진 것을 올리지 않으니 게시 폴더의 직전 판과 판 보관이 그대로다",
+              dst.read_bytes() == before_pub and len(list(vdir.glob(f"{name}-*.db"))) == nver)
+        check("S3 — 깨진 게시 뒤에도 사유가 화면에 남는다", "깨져" in store.publish_status()["last_error"])
+        src.write_bytes(keep_bytes)
+
+        # ── ⑦ 리뷰 지적 — 이름 바꾸기가 실패하면 판 보관에 같은 판이 쌓이지 않는다 ──
+        nver = len(list(vdir.glob(f"{name}-*.db")))
+        real_replace = store.os.replace
+        def _no_replace(a, b):
+            if str(a).endswith(".db.tmp"):
+                raise OSError("이름 바꾸기 실패 흉내(남이 파일을 열고 있는 상황)")
+            return real_replace(a, b)
+        store.os.replace = _no_replace
+        try:
+            r7 = store.publish(force=True)
+        finally:
+            store.os.replace = real_replace
+        check("S3 — 이름 바꾸기가 실패하면 방금 쌓은 판도 되돌린다(재시도마다 같은 판이 쌓이지 않게)",
+              not r7["ok"] and len(list(vdir.glob(f"{name}-*.db"))) == nver
+              and not list(dst.parent.glob("*.tmp")), repr(r7["failed"])[:120])
+
+        # ── ⑧ 리뷰 지적 — 게시 폴더가 처음엔 없다가 나중에 생기면 저절로 복구된다 ──
+        (tmp / "later").write_text("아직은 파일이라 폴더가 될 수 없다", encoding="utf-8")
+        os.environ["MEETING_DATA_PATH"] = str(tmp / "later" / "meeting")
+        paths.invalidate_cache()
+        bump(11)
+        check("S3 — 폴더를 못 만들면 게시만 밀린다", not store.publish()["ok"])
+        (tmp / "later").unlink()                        # 같은 경로가 이제 쓸 수 있게 됐다(NAS 복귀)
+        r8 = store.publish()
+        check("S3 — 같은 경로가 쓸 수 있게 되면 다시 켜지 않아도 올라간다(실패한 mkdir 을 기억하지 않는다)",
+              r8["ok"] and paths.published_db_path(name).exists(), repr(r8)[:140])
+        os.environ["MEETING_DATA_PATH"] = str(tmp / "nas")
+        paths.invalidate_cache()
+
+        # ── ⑨ db_guard — 빈 닻 파일이 아니라 각 소유자 파일을 본다(S2 인계) ──
+        guarded = db_guard.guarded_files()
+        check("S3 — 백업·무결성 대상은 소유자 파일들이다(빈 닻 파일 _main.db 는 보지 않는다)",
+              guarded == [q for _, q in store.attachments()]
+              and all(q.name != paths.STORE_MAIN_NAME for q in guarded), repr([q.name for q in guarded]))
+        bdir = paths.get_backup_dir()
+        g = db_guard.daily_all(None, bdir, today=_date(2030, 1, 2))
+        made = sorted(q.name for q in bdir.glob("*.db"))
+        check("S3 — 소유자 파일마다 따로 백업한다(이름이 달라 서로 덮지 않는다)",
+              g["integrity"] == "ok" and len(g["files"]) == 2
+              and made == ["dept-D3-20300102.db", "shared-20300102.db"], repr(made))
+        check("S3 — 같은 날 두 번째는 아무것도 안 한다", not db_guard.daily_all(None, bdir, today=_date(2030, 1, 2))["made"])
+        broken = tmp / "local" / "dept-D9.db"
+        broken.write_bytes(b"this is not a database" * 50)
+        gb = db_guard.daily_all([broken], bdir, today=_date(2030, 1, 3))
+        check("S3 — 깨진 소유자 파일은 「ok」로 넘어가지 않고 어느 파일인지 알려 준다(거짓 안심 금지)",
+              gb["integrity"] != "ok" and "dept-D9" in gb["integrity"]
+              and not list(bdir.glob("dept-D9-*.db")), repr(gb["integrity"])[:140])
+        check("S3 — 깨진 파일을 백업에 덮어쓰지 않는다(되돌릴 판이 사라지지 않게)",
+              not gb["made"] and not list(bdir.glob("*.tmp")))
+    finally:
+        for k, v in had.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        paths.invalidate_cache()
+
+
 def t_llm_c(c) -> None:
     t_llm()
 
@@ -3546,7 +3749,7 @@ def t_llm_c(c) -> None:
 GROUPS = (t_masters_api, t_hub, t_llm_c, t_write_flow, t_carry, t_photos, t_metrics, t_meeting, t_export,
           t_knowledge, t_save_and_extract,          # 블록 ID 를 새로 쓰므로 뒤쪽에
           t_unregistered, t_dashboard_report, t_settings, t_central, t_m9, t_m10, t_m11, t_m12, t_m13, t_f16_f21, t_events, t_storage, t_nas, t_free, t_free_link, t_free_scope, t_free_merge, t_free_adopt, t_edit_lock, t_free_ppt,
-          t_store)            # M17 S2 — 임시 폴더에 제 파일을 만들어 쓰므로 맨 뒤에
+          t_store, t_publish)     # M17 S2·S3 — 임시 폴더에 제 파일을 만들어 쓰므로 맨 뒤에
 
 
 def main() -> int:
