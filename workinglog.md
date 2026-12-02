@@ -750,6 +750,13 @@
   사람이 미리 정할 것 하나 — **`MEETING_LLM_CHAIN=sola`**(외부 공급자 빼기, 로드맵 「미정」 항목)
 - **고친 것** — `docs/09` §2-B 5번의 검사 기대값 571 → **818**(M17 로 늘었는데 문서가 안 따라왔다).
   정확한 기대값은 `tests/test_99_count.py` 의 `EXPECTED_MIN_CHECKS` 가 정본임을 적었다
+- **`/shi:init external` 적용** — 이 PC 에 `.claude/shi.json` 이 없어 훅이 망을 모르는 상태였다.
+  `shi.json`(net=external · stack=fastapi · design_tokens=`design/tokens.css`, **git 제외**)과
+  `settings.json`·`guard.json`·`refs/UI_패턴_사전.md`·`tools/` 2개를 깔고 `.gitignore` 에 `*.pem`·`*.key` 를 더했다.
+  **셋은 일부러 만들지 않았다** — `ROADMAP.md`(로드맵 정본은 `docs/05`, 파일이 없으면 `roadmap.py check` 가
+  바로 빠져나가 종료 훅 영향 없음) · `CLAUDE.md` 「공통 규칙 (shi)」 절(결정 ①~⑩ 과 4·5장에 이미 있다) ·
+  `사내망_이전.md`(`docs/09` 와 `이어서_하기_사내망.md` 가 그 몫). `guard.json` 의 보호 경로는
+  **비워 뒀다** — 커밋되는 파일이라 NAS 절대경로를 적으면 공통지침 1번을 어긴다
 
 ### 남은 일 (2026-12-02 기준)
 
