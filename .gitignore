@@ -4,6 +4,8 @@
 .env.*
 !.env.template
 secret/
+*.pem
+*.key
 
 # ── 데이터 (앱이 만드는 것 — git 밖, <base>/meeting) ────
 storage/

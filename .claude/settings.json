@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(uv run pytest*)",
+      "PowerShell(uv run pytest*)",
+      "Bash(git status*)",
+      "PowerShell(git status*)",
+      "Bash(git diff*)",
+      "PowerShell(git diff*)",
+      "Bash(git log*)",
+      "PowerShell(git log*)"
+    ],
+    "ask": [
+      "Bash(git push*)",
+      "PowerShell(git push*)",
+      "Bash(uv add*)",
+      "PowerShell(uv add*)",
+      "Bash(uv run pyinstaller*)",
+      "PowerShell(uv run pyinstaller*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./.streamlit/secrets.toml)",
+      "Read(../secret/**)",
+      "Edit(../secret/**)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
+      "Bash(rm -rf*)",
+      "PowerShell(Remove-Item*-Recurse*)"
+    ]
+  }
+}

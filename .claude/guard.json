@@ -1,0 +1,5 @@
+{
+  "protected_dirs": ["secret", "raw", ".git", "_원본"],
+  "nas_roots": [],
+  "protected_paths": []
+}
