@@ -3,11 +3,16 @@
 사용: python -X utf8 .claude/tools/design_check.py views modules app.py
 찾으면 파일:줄과 내용을 보여주고 종료 코드 1. 없으면 0.
 tokens.css, .streamlit/config.toml, docs/_시안 은 검사하지 않는다 (색을 정의하는 곳).
+
+정본은 shi 플러그인의 `plugins/shi/tools/` 다. 프로젝트 `.claude/tools/` 에 있는 것은 **사본**이니
+거기서 고치지 않는다 — shi_dev 에서 고치고 `/shi:init` 으로 다시 맞춘다(init 이 판을 보고 덮는다).
 """
 
 import re
 import sys
 from pathlib import Path
+
+SHI_TOOL_VERSION = "0.7.0"   # /shi:init 이 이 줄을 보고 프로젝트 사본을 갱신한다
 
 EXTS = {".py", ".css", ".js", ".html"}
 SKIP_PARTS = {"_시안", ".venv", "__pycache__", ".git"}

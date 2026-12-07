@@ -3,8 +3,9 @@
 사용법
   python roadmap.py update [ROADMAP.md 경로]   진행율 표를 체크박스 기준으로 다시 계산해 파일에 반영
   python roadmap.py brief                      세션 시작 훅: 진행율·현재 단계·다음 할 일을 출력 (Claude 맥락에 들어감)
-  python roadmap.py check                      종료 훅: 파일이 바뀌었는데 ROADMAP.md가 그대로면
-                                               한 번 막고 갱신을 요청
+  python roadmap.py check                      종료 훅: 작업 파일이 바뀌었는데 ROADMAP.md가 그대로면
+                                               한 번 막고 갱신을 요청. 커밋 안 한 변경이 없으면
+                                               마지막 커밋(git show HEAD)을 같은 기준으로 본다
 
 ROADMAP.md 형식
   ### P1. 단계 이름           단계 제목
@@ -15,6 +16,9 @@ ROADMAP.md 형식
   - [-] 작업                  취소 (계산에서 제외)
   <!-- progress:start --> ... <!-- progress:end -->   이 사이를 스크립트가 다시 쓴다
   ## 다음 할 일                이 섹션의 내용을 세션 시작 때 보여준다
+
+정본은 shi 플러그인의 `plugins/shi/tools/` 다. 프로젝트 `.claude/tools/` 에 있는 것은 **사본**이니
+거기서 고치지 않는다 — shi_dev 에서 고치고 `/shi:init` 으로 다시 맞춘다(init 이 판을 보고 덮는다).
 """
 import json
 import os
@@ -22,6 +26,8 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+SHI_TOOL_VERSION = "0.7.0"   # /shi:init 이 이 줄을 보고 프로젝트 사본을 갱신한다
 
 ROADMAP_NAME = "ROADMAP.md"
 START, END = "<!-- progress:start -->", "<!-- progress:end -->"
@@ -147,16 +153,37 @@ def brief() -> int:
     return 0
 
 
-def git_out(args: list[str]) -> str:
+def git_out(args: list[str], keep_indent: bool = False) -> str:
+    """git 출력. keep_indent=True 면 **왼쪽 공백을 지킨다**(status --porcelain 의 상태 두 칸)."""
     try:
-        return subprocess.run(args, cwd=project_dir(), capture_output=True, text=True, check=True).stdout.strip()
+        out = subprocess.run(args, cwd=project_dir(), capture_output=True, text=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError):
         return ""
+    return out.rstrip("\n") if keep_indent else out.strip()
 
 
 def changed_files() -> list[str]:
-    out = git_out(["git", "-c", "core.quotepath=false", "status", "--porcelain"])
+    """커밋 안 한 변경 파일 목록.
+
+    `status --porcelain` 의 앞 두 칸은 상태 기호이고 **스테이지 안 한 변경은 첫 칸이 공백**이다
+    (` M ROADMAP.md`). 출력 전체를 strip 하면 첫 줄의 그 공백이 날아가 `line[3:]` 이 파일명의
+    첫 글자를 먹는다(`OADMAP.md`) — 로드맵을 고쳤는데도 종료 훅이 막는 헛경보가 됐다(2026-12-07 실측).
+    `ROADMAP.md` 는 대문자라 git 정렬에서 거의 늘 첫 줄이어서 하필 가장 흔한 경우에 터졌다.
+    """
+    out = git_out(["git", "-c", "core.quotepath=false", "status", "--porcelain"], keep_indent=True)
     return [line[3:].strip().strip('"') for line in out.splitlines() if line.strip()]
+
+
+def last_commit_files() -> list[str]:
+    """마지막 커밋에 들어간 파일 목록. 커밋이 없거나 git이 아니면 빈 목록(조용히 통과)."""
+    out = git_out(["git", "-c", "core.quotepath=false", "show", "--name-only", "--pretty=format:", "HEAD"])
+    return [line.strip().strip('"') for line in out.splitlines() if line.strip()]
+
+
+def missing_roadmap(paths: list[str]) -> bool:
+    """작업 파일은 있는데 ROADMAP.md는 없는가. 두 경로(커밋 전·마지막 커밋)에 같게 쓴다."""
+    work = [f for f in paths if Path(f).name not in IGNORED_FOR_CHECK]
+    return bool(work) and ROADMAP_NAME not in {Path(f).name for f in paths}
 
 
 def check() -> int:
@@ -165,12 +192,17 @@ def check() -> int:
         return 0  # 이미 한 번 요청했으면 다시 막지 않는다 (무한 반복 방지)
     if not (project_dir() / ROADMAP_NAME).exists():
         return 0
+    # 커밋 안 한 변경이 있으면 그것으로 판단한다.
+    # 깨끗하면 마지막 커밋을 본다 — /shi:relay 는 작업 세션에 "통과하면 커밋"을 지시하므로
+    # 성실하게 커밋한 세션일수록 작업 트리가 깨끗해 예전 판은 그냥 침묵했다.
     changed = changed_files()
-    names = {Path(f).name for f in changed}
-    work = [f for f in changed if Path(f).name not in IGNORED_FOR_CHECK]
-    if work and ROADMAP_NAME not in names:
+    if changed:
+        target, where = changed, "작업 파일이 바뀌었는데"
+    else:
+        target, where = last_commit_files(), "마지막 커밋에 작업 파일이 들어 있는데"
+    if missing_roadmap(target):
         print(
-            "작업 파일이 바뀌었는데 ROADMAP.md가 갱신되지 않았다. "
+            f"{where} ROADMAP.md가 갱신되지 않았다. "
             "완료한 작업을 [x]로 바꾸고 '다음 할 일'을 고친 뒤 "
             "python -X utf8 .claude/tools/roadmap.py update 로 진행율을 갱신하라. "
             "로드맵에 해당하는 작업이 아니면 그 이유를 한 줄로 말하고 끝내도 된다.",
