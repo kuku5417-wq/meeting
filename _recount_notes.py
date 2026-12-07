@@ -42,8 +42,10 @@ for i, ln in enumerate(lines):
     tot += n
     print(f"{hit:2d}장  {n:4d}자  약 {sec:3d}초")
 
-if hit != 11:
-    print(f"[FAIL] 「말할 것」 줄이 {hit}개 — 11개여야 한다")
+SLIDES = 12                                 # 2026-12-08 ② 11장 → 12장 (성과를 쓰는 쪽·찾는 쪽 둘로)
+
+if hit != SLIDES:
+    print(f"[FAIL] 「말할 것」 줄이 {hit}개 — {SLIDES}개여야 한다")
     raise SystemExit(1)
 
 with io.open(TARGET, "w", encoding="utf-8") as f:
