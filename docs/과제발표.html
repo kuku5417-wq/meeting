@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>우수사례 공모 발표 — 회의자료 작성·이슈 지식화</title>
+<style>
+/* 사내 우수사례 공모 발표용 단일 파일 — 인터넷 없이 열린다(외부 요청 0).
+   설계도: docs/12_과제발표_스토리보드.md · 양식 기재안: docs/11_과제설명서.md
+   디자인: design-system-with-git/ppt-executive
+   규칙 — 한 장 = 도해 하나 + 문장 하나. 불릿 목록 금지. 이모지 금지.
+          액센트는 장당 하나(amber=문제 2~5장, mint=개선 6~11장), 도형에만.
+   짝 — 2장↔6장은 같은 도해에 화살표 방향만 반대. 5장↔9장은 같은 배치에 「전처리」 벽의 유무만 다름. */
+:root{
+  --navy:#0A2540; --navy-deep:#07182C; --teal:#028090; --teal-dark:#065F66;
+  --mint:#02C39A; --mint-light:#B8F0DE; --mint-text:#017A61;
+  --amber:#F59E0B; --amber-light:#FEF3C7; --amber-text:#B45309;
+  --slate:#1E293B; --slate-mid:#475569; --slate-mute:#64748B; --slate-soft:#94A3B8;
+  --bg:#F5F7FA; --card:#FFFFFF; --border:#E2E8F0;
+  --font:Calibri,"맑은 고딕","Malgun Gothic","Apple SD Gothic Neo",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--navy-deep);overflow:hidden}
+body{font-family:var(--font);color:var(--slate)}
+.viewport{position:fixed;inset:0}
+.deck{position:absolute;left:50%;top:50%;width:1920px;height:1080px;transform-origin:center center}
+.slide{position:absolute;inset:0;background:var(--bg);overflow:hidden;
+  opacity:0;visibility:hidden;transition:opacity .4s ease,visibility .4s;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;padding:90px 110px}
+.slide.cur{opacity:1;visibility:visible}
+.slide.dark{background:var(--navy)}
+
+/* 한 장에 문장 하나 */
+.stmt{font-size:60px;font-weight:700;color:var(--navy);line-height:1.25;letter-spacing:-.01em;
+  text-align:center;margin:0 0 56px}
+.stmt .hi{color:var(--amber-text)}
+.stmt .hi-m{color:var(--mint-text)}
+.slide.dark .stmt{color:#fff}
+.sub{font-size:28px;color:var(--slate-mute);margin:40px 0 0;text-align:center}
+.slide.dark .sub{color:var(--slate-soft)}
+.fig{width:100%;display:flex;justify-content:center}
+.fig svg{width:100%;height:auto;max-height:620px}
+.pg{position:absolute;right:56px;bottom:40px;font-size:20px;color:var(--slate-soft)}
+
+/* 도해 공통 (SVG) */
+.bx{fill:var(--card);stroke:var(--border);stroke-width:2}
+.bx-k{fill:var(--card);stroke:var(--navy);stroke-width:3}
+.bx-a{fill:var(--amber-light);stroke:var(--amber);stroke-width:3}
+.bx-m{fill:var(--mint-light);stroke:var(--mint);stroke-width:3}
+.bx-off{fill:#EDF1F5;stroke:var(--border);stroke-width:2}
+.t{font-size:30px;font-weight:700;fill:var(--slate)}
+.t-k{font-size:34px;font-weight:700;fill:var(--navy)}
+.t-s{font-size:22px;fill:var(--slate-mute)}
+.t-a{font-size:22px;font-weight:700;fill:var(--amber-text)}
+.t-m{font-size:22px;font-weight:700;fill:var(--mint-text)}
+.t-off{font-size:30px;font-weight:700;fill:var(--slate-soft)}
+.ln{fill:none;stroke:var(--slate-soft);stroke-width:3}
+.ln-a{fill:none;stroke:var(--amber);stroke-width:5}
+.ln-m{fill:none;stroke:var(--mint);stroke-width:5}
+.ln-d{fill:none;stroke:var(--slate-soft);stroke-width:4;stroke-dasharray:14 12}
+
+/* 표지·마무리 */
+.cover{display:grid;gap:34px;text-align:center}
+.cover .eyebrow{font-size:24px;font-weight:700;letter-spacing:8px;color:var(--mint);text-transform:uppercase}
+.cover h1{font-size:76px;font-weight:700;color:#fff;margin:0;line-height:1.25;letter-spacing:-.015em}
+.cover .lead{font-size:38px;color:var(--mint-light);margin:0}
+.cover .meta{font-size:24px;color:var(--slate-soft);margin-top:26px}
+
+/* 띠 카드 (10장) */
+.band{display:grid;grid-template-columns:repeat(4,1fr);gap:28px;width:100%}
+.band .c{background:var(--card);border:3px solid var(--mint);border-radius:16px;padding:38px 30px;text-align:center}
+.band .n{font-size:64px;font-weight:700;color:var(--navy);line-height:1;letter-spacing:-.02em}
+.band .n small{font-size:30px;margin-left:4px}
+.band .k{font-size:24px;color:var(--slate-mute);margin-top:14px}
+.band .k.two{font-size:30px;font-weight:700;color:var(--navy);line-height:1.35}
+.rest{margin-top:40px;width:100%;background:#EDF1F5;border-left:10px solid var(--slate-soft);
+  border-radius:8px;padding:26px 34px;font-size:28px;color:var(--slate-mid)}
+.rest b{color:var(--slate);font-weight:700}
+
+/* 일정선 (11장) */
+.road{display:grid;grid-template-columns:repeat(3,1fr);gap:0;width:100%;margin-top:18px}
+.road .s{position:relative;padding:0 26px;text-align:center}
+.road .s::before{content:"";position:absolute;left:0;right:0;top:22px;height:4px;background:rgba(255,255,255,.18)}
+.road .s:first-child::before{left:50%} .road .s:last-child::before{right:50%}
+.road .d{position:relative;width:26px;height:26px;border-radius:50%;background:var(--mint);margin:10px auto 26px}
+.road .q{font-size:26px;font-weight:700;color:var(--mint);letter-spacing:2px}
+.road .w{font-size:30px;color:#fff;margin-top:10px;line-height:1.4}
+
+.hint{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);
+  font-size:14px;color:rgba(255,255,255,.45);letter-spacing:1px}
+</style>
+</head>
+<body>
+<div class="viewport"><div class="deck" id="deck">
+
+<!-- 1 표지 -->
+<section class="slide dark cur">
+  <div class="cover">
+    <div class="eyebrow">업무개선 우수사례</div>
+    <h1>커미셔닝팀 주간 회의자료<br>자동 작성 · 이슈 지식화</h1>
+    <p class="lead">이슈는 하나, 보고서는 여럿</p>
+    <div class="meta">커미셔닝팀 ___ · 2026. 12</div>
+  </div>
+</section>
+
+<!-- 2 지금 — 네 번 다시 쓴다 (amber) -->
+<section class="slide">
+  <h2 class="stmt">이슈 1건을 <span class="hi">네 번 다시 쓴다</span></h2>
+  <div class="fig"><svg viewBox="0 0 1500 640" role="img" aria-label="이슈 하나가 네 가지 보고 형태로 각각 다시 작성되는 그림">
+    <defs><marker id="ah" markerWidth="12" markerHeight="12" refX="9" refY="6" orient="auto">
+      <path d="M0,1 L10,6 L0,11 z" fill="#F59E0B"/></marker></defs>
+    <rect class="bx-k" x="60" y="250" width="320" height="140" rx="16"/>
+    <text class="t-k" x="220" y="312" text-anchor="middle">이슈 1건</text>
+    <text class="t-s" x="220" y="352" text-anchor="middle">시운전 중 발생</text>
+    <path class="ln-a" marker-end="url(#ah)" d="M380,320 C 690,320 740,76 1070,76"/>
+    <path class="ln-a" marker-end="url(#ah)" d="M380,320 C 690,320 740,236 1070,236"/>
+    <path class="ln-a" marker-end="url(#ah)" d="M380,320 C 690,320 740,396 1070,396"/>
+    <path class="ln-a" marker-end="url(#ah)" d="M380,320 C 690,320 740,556 1070,556"/>
+    <text class="t-a" x="700" y="150" text-anchor="middle">다시 작성</text>
+    <text class="t-a" x="700" y="500" text-anchor="middle">다시 작성</text>
+    <rect class="bx" x="1080" y="20" width="380" height="112" rx="12"/>
+    <text class="t" x="1270" y="90" text-anchor="middle">주간보고</text>
+    <rect class="bx" x="1080" y="180" width="380" height="112" rx="12"/>
+    <text class="t" x="1270" y="250" text-anchor="middle">공유회 자료</text>
+    <rect class="bx" x="1080" y="340" width="380" height="112" rx="12"/>
+    <text class="t" x="1270" y="410" text-anchor="middle">팀장 보고</text>
+    <rect class="bx" x="1080" y="500" width="380" height="112" rx="12"/>
+    <text class="t" x="1270" y="570" text-anchor="middle">메일</text>
+  </svg></div>
+  <span class="pg">2 / 11</span>
+</section>
+
+<!-- 3 문제 ① 상태가 모이지 않는다 (amber) -->
+<section class="slide">
+  <h2 class="stmt">쓸 때마다 상태가 갱신되는데,<br><span class="hi">어디에도 모이지 않는다</span></h2>
+  <div class="fig"><svg viewBox="0 0 1500 640" role="img" aria-label="네 보고 형태에 서로 다른 상태가 적혀 있고 현재 상태를 알 수 없는 그림">
+    <circle cx="220" cy="320" r="86" fill="#FEF3C7" stroke="#F59E0B" stroke-width="4"/>
+    <text x="220" y="348" text-anchor="middle" font-size="86" font-weight="700" fill="#B45309">?</text>
+    <text class="t-a" x="220" y="462" text-anchor="middle">지금 상태는</text>
+    <path class="ln" d="M320,320 C 690,320 740,76 1070,76"/>
+    <path class="ln" d="M320,320 C 690,320 740,236 1070,236"/>
+    <path class="ln" d="M320,320 C 690,320 740,396 1070,396"/>
+    <path class="ln" d="M320,320 C 690,320 740,556 1070,556"/>
+    <g>
+      <rect class="bx" x="1080" y="20" width="380" height="112" rx="12"/>
+      <text class="t" x="1112" y="78">주간보고</text>
+      <rect class="bx-a" x="1292" y="48" width="140" height="52" rx="26"/>
+      <text class="t-a" x="1362" y="81" text-anchor="middle">검토 중</text>
+    </g>
+    <g>
+      <rect class="bx" x="1080" y="180" width="380" height="112" rx="12"/>
+      <text class="t" x="1112" y="238">공유회 자료</text>
+      <rect class="bx-a" x="1292" y="208" width="140" height="52" rx="26"/>
+      <text class="t-a" x="1362" y="241" text-anchor="middle">조치 중</text>
+    </g>
+    <g>
+      <rect class="bx" x="1080" y="340" width="380" height="112" rx="12"/>
+      <text class="t" x="1112" y="398">팀장 보고</text>
+      <rect class="bx-a" x="1264" y="368" width="168" height="52" rx="26"/>
+      <text class="t-a" x="1348" y="401" text-anchor="middle">완료 예정</text>
+    </g>
+    <g>
+      <rect class="bx" x="1080" y="500" width="380" height="112" rx="12"/>
+      <text class="t" x="1112" y="558">메일</text>
+      <rect class="bx-a" x="1264" y="528" width="168" height="52" rx="26"/>
+      <text class="t-a" x="1348" y="561" text-anchor="middle">원인 분석</text>
+    </g>
+  </svg></div>
+  <span class="pg">3 / 11</span>
+</section>
+
+<!-- 4 문제 ② 경과가 남지 않는다 (amber) -->
+<section class="slide">
+  <h2 class="stmt">결과물이 PPT·메일이라<br><span class="hi">경과를 모을 수 없다</span></h2>
+  <div class="fig"><svg viewBox="0 0 1500 560" role="img" aria-label="주차별 파일이 쌓이고 그 위 타임라인이 군데군데 끊긴 그림">
+    <path class="ln-d" d="M90,120 L330,120"/>
+    <path class="ln-d" d="M470,120 L690,120"/>
+    <path class="ln-d" d="M960,120 L1180,120"/>
+    <circle cx="190" cy="120" r="13" fill="#94A3B8"/>
+    <circle cx="560" cy="120" r="13" fill="#94A3B8"/>
+    <circle cx="1070" cy="120" r="13" fill="#94A3B8"/>
+    <text class="t-a" x="800" y="132" text-anchor="middle">기록 끊김</text>
+    <text class="t-a" x="1300" y="132" text-anchor="middle">기록 끊김</text>
+    <g>
+      <rect class="bx" x="110" y="240" width="160" height="200" rx="10"/>
+      <rect class="bx" x="340" y="240" width="160" height="200" rx="10"/>
+      <rect class="bx" x="570" y="240" width="160" height="200" rx="10"/>
+      <rect class="bx" x="800" y="240" width="160" height="200" rx="10"/>
+      <rect class="bx" x="1030" y="240" width="160" height="200" rx="10"/>
+      <rect class="bx" x="1260" y="240" width="160" height="200" rx="10"/>
+      <g class="t-s" text-anchor="middle">
+        <text x="190" y="480">W40</text><text x="420" y="480">W41</text><text x="650" y="480">W42</text>
+        <text x="880" y="480">W43</text><text x="1110" y="480">W44</text><text x="1340" y="480">W45</text>
+      </g>
+      <g stroke="#E2E8F0" stroke-width="6" stroke-linecap="round">
+        <path d="M140,290 H240"/><path d="M140,330 H220"/><path d="M140,370 H235"/>
+        <path d="M370,290 H470"/><path d="M370,330 H450"/><path d="M370,370 H465"/>
+        <path d="M600,290 H700"/><path d="M600,330 H680"/><path d="M600,370 H695"/>
+        <path d="M830,290 H930"/><path d="M830,330 H910"/><path d="M830,370 H925"/>
+        <path d="M1060,290 H1160"/><path d="M1060,330 H1140"/><path d="M1060,370 H1155"/>
+        <path d="M1290,290 H1390"/><path d="M1290,330 H1370"/><path d="M1290,370 H1385"/>
+      </g>
+    </g>
+  </svg></div>
+  <p class="sub">프로젝트가 끝난 뒤 「그 이슈, 어떻게 됐더라」 — 파일을 뒤지는 수밖에 없다</p>
+  <span class="pg">4 / 11</span>
+</section>
+
+<!-- 5 문제 ③ AI 에 못 쓴다 (amber) — 9장과 같은 배치 -->
+<section class="slide">
+  <h2 class="stmt">AI 에 바로 못 쓴다 — <span class="hi">전처리가 너무 많다</span></h2>
+  <div class="fig"><svg viewBox="0 0 1500 580" role="img" aria-label="PPT와 메일에서 AI로 가는 화살표가 전처리라는 벽에 막힌 그림">
+    <defs>
+      <pattern id="hatch" width="16" height="16" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
+        <rect width="16" height="16" fill="#FEF3C7"/><line x1="0" y1="0" x2="0" y2="16" stroke="#F59E0B" stroke-width="7"/>
+      </pattern>
+    </defs>
+    <rect class="bx" x="60" y="130" width="300" height="110" rx="12"/>
+    <text class="t" x="210" y="196" text-anchor="middle">PPT 장표</text>
+    <rect class="bx" x="60" y="290" width="300" height="110" rx="12"/>
+    <text class="t" x="210" y="356" text-anchor="middle">메일 본문</text>
+    <path class="ln-a" d="M370,185 L560,255"/>
+    <path class="ln-a" d="M370,345 L560,275"/>
+    <rect x="620" y="40" width="130" height="450" rx="8" fill="url(#hatch)" stroke="#F59E0B" stroke-width="4"/>
+    <text class="t-a" x="685" y="548" text-anchor="middle" font-size="34">전처리</text>
+    <g stroke="#B45309" stroke-width="9" stroke-linecap="round">
+      <path d="M565,230 L605,300"/><path d="M605,230 L565,300"/>
+    </g>
+    <rect class="bx-off" x="1140" y="210" width="300" height="110" rx="12"/>
+    <text class="t-off" x="1290" y="276" text-anchor="middle">AI 활용</text>
+    <text class="t-s" x="1290" y="368" text-anchor="middle">닿지 못함</text>
+  </svg></div>
+  <span class="pg">5 / 11</span>
+</section>
+
+<!-- 6 전환점 (mint) — 2장과 같은 도해, 화살표 반대 -->
+<section class="slide">
+  <h2 class="stmt"><span class="hi-m">이슈가 정본</span>, 보고서는 변환 결과</h2>
+  <div class="fig"><svg viewBox="0 0 1500 640" role="img" aria-label="2장과 같은 배치에서 네 보고 형태가 모두 이슈 하나를 가리키는 그림">
+    <defs><marker id="mh" markerWidth="12" markerHeight="12" refX="9" refY="6" orient="auto">
+      <path d="M0,1 L10,6 L0,11 z" fill="#02C39A"/></marker></defs>
+    <rect class="bx-m" x="60" y="250" width="320" height="140" rx="16"/>
+    <text class="t-k" x="220" y="306" text-anchor="middle">이슈 1건</text>
+    <text class="t-m" x="220" y="350" text-anchor="middle">정본 — 한 번만 등록</text>
+    <path class="ln-m" marker-end="url(#mh)" d="M1070,76 C 740,76 690,320 390,320"/>
+    <path class="ln-m" marker-end="url(#mh)" d="M1070,236 C 740,236 690,320 390,320"/>
+    <path class="ln-m" marker-end="url(#mh)" d="M1070,396 C 740,396 690,320 390,320"/>
+    <path class="ln-m" marker-end="url(#mh)" d="M1070,556 C 740,556 690,320 390,320"/>
+    <text class="t-m" x="700" y="150" text-anchor="middle">변환 결과</text>
+    <text class="t-m" x="700" y="500" text-anchor="middle">변환 결과</text>
+    <rect class="bx" x="1080" y="20" width="380" height="112" rx="12"/>
+    <text class="t" x="1270" y="90" text-anchor="middle">주간보고</text>
+    <rect class="bx" x="1080" y="180" width="380" height="112" rx="12"/>
+    <text class="t" x="1270" y="250" text-anchor="middle">공유회 자료</text>
+    <rect class="bx" x="1080" y="340" width="380" height="112" rx="12"/>
+    <text class="t" x="1270" y="410" text-anchor="middle">팀장 보고</text>
+    <rect class="bx" x="1080" y="500" width="380" height="112" rx="12"/>
+    <text class="t" x="1270" y="570" text-anchor="middle">메일</text>
+  </svg></div>
+  <p class="sub">앞 그림과 같은 배치. 화살표 방향만 반대다</p>
+  <span class="pg">6 / 11</span>
+</section>
+
+<!-- 7 변환 양식 (mint) -->
+<section class="slide">
+  <h2 class="stmt"><span class="hi-m">변환 양식</span>을 등록해 늘린다</h2>
+  <div class="fig"><svg viewBox="0 0 1500 600" role="img" aria-label="이슈 하나에서 여러 보고 양식으로 뻗어 나가고 새 양식을 더할 수 있는 그림">
+    <rect class="bx-m" x="590" y="10" width="320" height="104" rx="16"/>
+    <text class="t-k" x="750" y="72" text-anchor="middle">이슈 1건</text>
+    <g class="ln-m">
+      <path d="M750,114 C 750,180 200,180 200,246"/>
+      <path d="M750,114 C 750,180 566,180 566,246"/>
+      <path d="M750,114 C 750,180 932,180 932,246"/>
+      <path d="M750,114 C 750,180 1298,180 1298,246"/>
+    </g>
+    <g>
+      <rect class="bx-m" x="40" y="246" width="320" height="112" rx="12"/>
+      <text class="t" x="200" y="300" text-anchor="middle">주간보고</text>
+      <text class="t-m" x="200" y="334" text-anchor="middle">구현 완료</text>
+      <rect class="bx" x="406" y="246" width="320" height="112" rx="12"/>
+      <text class="t" x="566" y="312" text-anchor="middle">공유회 자료</text>
+      <rect class="bx" x="772" y="246" width="320" height="112" rx="12"/>
+      <text class="t" x="932" y="312" text-anchor="middle">팀장 보고</text>
+      <rect class="bx" x="1138" y="246" width="320" height="112" rx="12"/>
+      <text class="t" x="1298" y="312" text-anchor="middle">월간 현안</text>
+    </g>
+    <g>
+      <rect class="bx" x="223" y="420" width="320" height="112" rx="12"/>
+      <text class="t" x="383" y="486" text-anchor="middle">선주 보고</text>
+      <rect class="bx" x="589" y="420" width="320" height="112" rx="12"/>
+      <text class="t" x="749" y="486" text-anchor="middle">인수인계서</text>
+      <rect x="955" y="420" width="320" height="112" rx="12" fill="none"
+            stroke="#02C39A" stroke-width="4" stroke-dasharray="14 12"/>
+      <text class="t-m" x="1115" y="486" text-anchor="middle" font-size="30">+ 새 양식</text>
+    </g>
+  </svg></div>
+  <p class="sub">새 보고 요청이 와도 이슈를 다시 쓰지 않는다 — 양식만 등록한다</p>
+  <span class="pg">7 / 11</span>
+</section>
+
+<!-- 8 종료 후 히스토리 (mint) -->
+<section class="slide">
+  <h2 class="stmt">종료 후에도 <span class="hi-m">이슈 하나를 열면 전부 있다</span></h2>
+  <div class="fig"><svg viewBox="0 0 1500 520" role="img" aria-label="이슈 하나의 발생부터 종료까지 경과가 한 줄로 이어진 그림과 검색 막대">
+    <rect class="bx" x="400" y="10" width="700" height="78" rx="39"/>
+    <circle cx="452" cy="49" r="17" fill="none" stroke="#64748B" stroke-width="5"/>
+    <path d="M464,61 L478,75" stroke="#64748B" stroke-width="5" stroke-linecap="round"/>
+    <text class="t-s" x="500" y="60" font-size="26">호선 · 장비 · 원인으로 검색</text>
+    <path class="ln-m" d="M200,300 L1320,300"/>
+    <g>
+      <circle cx="240" cy="300" r="20" fill="#02C39A"/>
+      <text class="t" x="240" y="250" text-anchor="middle">발생</text>
+      <text class="t-s" x="240" y="366" text-anchor="middle">10-14 · 기장부</text>
+      <circle cx="600" cy="300" r="20" fill="#02C39A"/>
+      <text class="t" x="600" y="250" text-anchor="middle">조치</text>
+      <text class="t-s" x="600" y="366" text-anchor="middle">10-21 · 부품 교체</text>
+      <circle cx="960" cy="300" r="20" fill="#02C39A"/>
+      <text class="t" x="960" y="250" text-anchor="middle">결정</text>
+      <text class="t-s" x="960" y="366" text-anchor="middle">10-28 · 공유회</text>
+      <circle cx="1320" cy="300" r="20" fill="#02C39A"/>
+      <text class="t" x="1320" y="250" text-anchor="middle">종료</text>
+      <text class="t-s" x="1320" y="366" text-anchor="middle">11-04 · 승인</text>
+    </g>
+    <text class="t-m" x="760" y="460" text-anchor="middle" font-size="28">담당자가 바뀌어도 그대로 남는다</text>
+  </svg></div>
+  <span class="pg">8 / 11</span>
+</section>
+
+<!-- 9 AI ready (mint) — 5장과 같은 배치, 벽 없음 -->
+<section class="slide">
+  <h2 class="stmt">전처리 없이 <span class="hi-m">그대로 AI 데이터</span></h2>
+  <div class="fig"><svg viewBox="0 0 1500 580" role="img" aria-label="5장과 같은 배치에서 전처리 벽이 사라지고 이슈 기록이 AI로 바로 이어지는 그림">
+    <defs><marker id="mh2" markerWidth="12" markerHeight="12" refX="9" refY="6" orient="auto">
+      <path d="M0,1 L10,6 L0,11 z" fill="#02C39A"/></marker></defs>
+    <rect class="bx-m" x="60" y="210" width="300" height="110" rx="12"/>
+    <text class="t" x="210" y="276" text-anchor="middle">이슈 기록</text>
+    <rect x="620" y="40" width="130" height="450" rx="8" fill="none"
+          stroke="#CBD5E1" stroke-width="3" stroke-dasharray="12 12"/>
+    <text class="t-m" x="685" y="548" text-anchor="middle" font-size="30">전처리 없음</text>
+    <path class="ln-m" marker-end="url(#mh2)" d="M370,265 L1130,265"/>
+    <rect class="bx-m" x="1140" y="210" width="300" height="110" rx="12"/>
+    <text class="t" x="1290" y="276" text-anchor="middle">AI 활용</text>
+    <rect class="bx" x="1050" y="378" width="186" height="76" rx="38"/>
+    <text class="t-s" x="1143" y="424" text-anchor="middle">유사 사례 안내</text>
+    <rect class="bx" x="1254" y="378" width="186" height="76" rx="38"/>
+    <text class="t-s" x="1347" y="424" text-anchor="middle">사내 챗봇 질의</text>
+  </svg></div>
+  <p class="sub">기록이 처음부터 데이터 형태라 벽이 없다 — AI ready data</p>
+  <span class="pg">9 / 11</span>
+</section>
+
+<!-- 10 구축 결과 (mint) -->
+<section class="slide">
+  <h2 class="stmt"><span class="hi-m">8주</span> 만에 돌아가는 시스템까지</h2>
+  <div class="band">
+    <div class="c"><div class="n">8<small>주</small></div><div class="k">기획 착수 → 구축 완료<br>2026-10-15 ~ 12-07</div></div>
+    <div class="c"><div class="n">14,542<small>줄</small></div><div class="k">Python 62파일<br>화면 템플릿 18개</div></div>
+    <div class="c"><div class="n">818<small>개</small></div><div class="k">자동 검사 통과<br>(pytest 47개 포함)</div></div>
+    <div class="c"><div class="k two">편집 가능한 PPT<br>웹 회의 화면<br>이슈 이력 데이터</div></div>
+  </div>
+  <div class="rest"><b>아직 안 한 것</b> — 사내망 설치 · 부서 시범 · 8개 부서 확대 · 변환 양식 추가. 효과 숫자는 목표치다.</div>
+  <span class="pg">10 / 11</span>
+</section>
+
+<!-- 11 마무리 (navy) -->
+<section class="slide dark">
+  <h2 class="stmt">흩어져 사라지던 기록이<br><span class="hi-m">팀의 자산으로</span></h2>
+  <div class="road">
+    <div class="s"><div class="d"></div><div class="q">1Q</div><div class="w">사내망 설치<br>부서 시범</div></div>
+    <div class="s"><div class="d"></div><div class="q">2Q</div><div class="w">8개 부서 확대</div></div>
+    <div class="s"><div class="d"></div><div class="q">3Q</div><div class="w">변환 양식 확장<br>AI 연계</div></div>
+  </div>
+  <p class="sub">기대효과 — 작성 시간 주 20~28시간 → 8.5시간. 1분기 시범에서 실측 예정</p>
+  <span class="pg">11 / 11</span>
+</section>
+
+</div></div>
+<div class="hint">좌우 화살표 · 클릭으로 넘기기</div>
+<script>
+(function(){
+  var deck = document.getElementById('deck');
+  var slides = deck.querySelectorAll('.slide');
+  var i = 0;
+  function fit(){
+    var s = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+    deck.style.transform = 'translate(-50%,-50%) scale(' + s + ')';
+  }
+  function go(n){
+    if (n < 0 || n >= slides.length) return;
+    slides[i].classList.remove('cur');
+    i = n;
+    slides[i].classList.add('cur');
+  }
+  window.addEventListener('resize', fit);
+  document.addEventListener('keydown', function(e){
+    if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') { go(i + 1); e.preventDefault(); }
+    else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { go(i - 1); e.preventDefault(); }
+    else if (e.key === 'Home') go(0);
+    else if (e.key === 'End') go(slides.length - 1);
+  });
+  document.addEventListener('click', function(e){
+    go(e.clientX < window.innerWidth * 0.25 ? i - 1 : i + 1);
+  });
+  fit();
+})();
+</script>
+</body>
+</html>
