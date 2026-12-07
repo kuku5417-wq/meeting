@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>시안 — 2장↔5장 반전을 한 화면에서</title>
+<style>
+/* _시안_반전전환.html — 발표 자료에 넣기 전 확인용 시안(앱이 아니다. `_` 접두 = 개발 도구).
+   무엇을 보려는 것인가 —
+   지금 발표는 2장(분기·amber)과 5장(수렴·mint)을 좌표만 같게 해 두고 따로 넘긴 뒤
+   「화살표 방향만 반대입니다」를 말로 잇는다. 발표의 정점을 말에 맡기고 있다.
+   이 시안은 그 반전을 **한 화면에서** 보인다. 화살표가 이슈로 빨려 들어갔다가
+   반대 방향으로 다시 자라고, 그동안 색이 amber → mint 로 넘어간다.
+   함께 고친 것 — 대비 미달 3건(정본 ppt-executive DESIGN.md)
+   · slate-soft 를 텍스트에 쓰지 않는다(2.39:1 미달) → slate-mute(4.43:1)
+   · eyebrow + 큰 타이틀 2단 헤더를 본문 장에도 둔다(정본 「고정」)
+   · (11장의 mint-text on navy 2.93:1 은 이 장에 없다 — 본 파일에서 mint 로 고친다)
+   넘기기 — 클릭 / Space / → 로 반전, ← 로 되돌림, R 로 다시 보기. 외부 요청 0. */
+:root{
+  --navy:#0A2540; --navy-deep:#07182C; --teal-dark:#065F66;
+  --mint:#02C39A; --mint-light:#B8F0DE; --mint-text:#017A61;
+  --amber:#F59E0B; --amber-light:#FEF3C7; --amber-text:#B45309;
+  --slate:#1E293B; --slate-mid:#475569; --slate-mute:#64748B; --slate-soft:#94A3B8;
+  --bg:#F5F7FA; --card:#FFFFFF; --border:#E2E8F0; --off:#EDF1F5;
+  --font:Calibri,"맑은 고딕","Malgun Gothic","Apple SD Gothic Neo",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--navy-deep);overflow:hidden}
+body{font-family:var(--font);color:var(--slate)}
+.viewport{position:fixed;inset:0}
+.deck{position:absolute;left:50%;top:50%;width:1920px;height:1080px;transform-origin:center center}
+.slide{position:absolute;inset:0;background:var(--bg);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;padding:84px 110px}
+
+/* 헤더 — eyebrow + 큰 타이틀 2단 (정본 「고정」) */
+.head{height:230px;width:100%;display:flex;flex-direction:column;align-items:center;justify-content:center}
+/* eyebrow 두 벌을 같은 자리에 겹쳐 둔다 — 하나만 흐름에 두면 ①②에서 제목까지의 간격이 달라진다 */
+.eb{position:relative;width:100%;height:34px;margin-bottom:26px}
+.eyebrow{position:absolute;inset:0;font-size:26px;font-weight:700;letter-spacing:6px;
+  color:var(--teal-dark);text-align:center;transition:opacity .45s ease}
+.stmt{position:relative;width:100%;height:80px}
+.stmt span{position:absolute;inset:0;font-size:60px;font-weight:700;color:var(--navy);
+  line-height:1.25;letter-spacing:-.01em;text-align:center;transition:opacity .45s ease}
+.stmt .hi{color:var(--amber-text)}
+.stmt .hi-m{color:var(--mint-text)}
+.fig{width:100%;display:flex;justify-content:center}
+.fig svg{width:100%;height:auto;max-height:600px}
+
+/* 도해 — 발표 본편과 같은 클래스 체계 */
+.bx{fill:var(--card);stroke:var(--border);stroke-width:2}
+.bx-k{fill:var(--card);stroke:var(--navy);stroke-width:3}
+.bx-m{fill:var(--mint-light);stroke:var(--mint);stroke-width:3}
+.t{font-size:30px;font-weight:700;fill:var(--slate)}
+.t-k{font-size:34px;font-weight:700;fill:var(--navy)}
+.t-s{font-size:22px;fill:var(--slate-mute)}        /* slate-soft 아님 — 2.39:1 미달 */
+.t-a{font-size:22px;font-weight:700;fill:var(--amber-text)}
+.t-m{font-size:22px;font-weight:700;fill:var(--mint-text)}
+.mk-a{fill:var(--amber)}
+.mk-m{fill:var(--mint)}
+
+/* 이슈 카드 — 반전과 함께 navy 테두리에서 mint 면으로 넘어간다 */
+#card{transition:fill .6s ease,stroke .6s ease}
+.lab{transition:opacity .45s ease}
+
+/* 화살표 두 벌을 겹쳐 두고 stroke-dashoffset 으로 자라고 걷는다.
+   밖으로 나가는 벌(.arc-out)은 이슈 → 양식 방향으로, 들어오는 벌(.arc-in)은
+   양식 → 이슈 방향으로 그려 두었다. 그래야 걷힐 때 이슈 쪽으로 빨려 들어간다. */
+/* ⚠ stroke-dashoffset 으로 선을 감춰도 **화살촉(marker)은 그대로 그려진다** — 점선 패턴과
+   무관하게 꼭짓점에 찍히기 때문이다. 그래서 opacity 도 함께 끈다(opacity 는 마커까지 먹는다).
+   지연은 둘을 따로 준다 — 자랄 때는 같이 켜고, 걷힐 때는 다 걷힌 뒤에 끈다. */
+.arc{fill:none;stroke-width:5;
+  transition:stroke-dashoffset .75s cubic-bezier(.4,0,.2,1) var(--d,0ms),
+             opacity 0s linear var(--od,0ms)}
+.arc-out{stroke:var(--amber)}
+.arc-in{stroke:var(--mint)}
+
+/* 즉시 상태를 맞출 때(#b 로 열기 · 인쇄 · 다시 보기)는 전환을 통째로 끈다.
+   지연만 0 으로 줘서는 안 된다 — 전환이 살아 있으면 캡처·인쇄가 중간 상태를 잡는다. */
+.no-anim .arc, .no-anim .lab, .no-anim .eyebrow, .no-anim .stmt span, .no-anim #card{
+  transition:none !important}
+.state{position:absolute;left:110px;bottom:40px;font-size:22px;color:var(--slate-mute)}
+.state b{color:var(--navy)}
+.pg{position:absolute;right:110px;bottom:40px;font-size:20px;color:var(--slate-mute)}
+/* 안내 줄은 밝은 장 위에 겹친다 — 흰색으로 두면 읽히지도, 사라지지도 않는 얼룩이 된다
+   (본편 과제발표.html 도 같은 상태다. 함께 고칠 것) */
+.hint{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);
+  font-size:14px;color:rgba(10,37,64,.38);letter-spacing:1px}
+
+/* 인쇄 — 애니메이션은 종이에 없다. 반전이 끝난 상태로 한 쪽 고정 */
+@page{size:1920px 1080px;margin:0}
+@media print{
+  html,body{height:auto;overflow:visible;background:#fff}
+  .viewport{position:static}
+  .deck{position:static;left:auto;top:auto;width:1920px;height:auto;transform:none!important}
+  .slide{position:static;width:1920px;height:1080px}
+  .arc{transition:none}
+  .hint,.state{display:none}
+}
+</style>
+</head>
+<body>
+<div class="viewport"><div class="deck" id="deck">
+
+<section class="slide">
+  <div class="head">
+    <div class="eb">
+      <div class="eyebrow" id="eb-a">지금 일어나는 일</div>
+      <div class="eyebrow" id="eb-b" style="opacity:0">순서를 뒤집었다</div>
+    </div>
+    <h2 class="stmt">
+      <span id="st-a">이슈 1건을 <em class="hi" style="font-style:normal">네 번 다시 쓴다</em></span>
+      <span id="st-b" style="opacity:0"><em class="hi-m" style="font-style:normal">이슈가 원본</em>, 보고서는 변환 결과</span>
+    </h2>
+  </div>
+
+  <div class="fig"><svg viewBox="0 0 1500 640" role="img"
+       aria-label="이슈 하나와 네 보고 형태 사이의 화살표가 분기에서 수렴으로 뒤집히는 그림">
+    <defs>
+      <marker id="ah-a" markerWidth="12" markerHeight="12" refX="9" refY="6" orient="auto">
+        <path d="M0,1 L10,6 L0,11 z" class="mk-a"/></marker>
+      <marker id="ah-m" markerWidth="12" markerHeight="12" refX="9" refY="6" orient="auto">
+        <path d="M0,1 L10,6 L0,11 z" class="mk-m"/></marker>
+    </defs>
+
+    <!-- 들어오는 벌 — 양식에서 이슈로. 뒤에 깔아 둔다 -->
+    <path class="arc arc-in" marker-end="url(#ah-m)" d="M1070,76  C 750,76  700,320 390,320"/>
+    <path class="arc arc-in" marker-end="url(#ah-m)" d="M1070,236 C 750,236 700,320 390,320"/>
+    <path class="arc arc-in" marker-end="url(#ah-m)" d="M1070,396 C 750,396 700,320 390,320"/>
+    <path class="arc arc-in" marker-end="url(#ah-m)" d="M1070,556 C 750,556 700,320 390,320"/>
+
+    <!-- 나가는 벌 — 이슈에서 양식으로 -->
+    <path class="arc arc-out" marker-end="url(#ah-a)" d="M390,320 C 700,320 750,76  1070,76"/>
+    <path class="arc arc-out" marker-end="url(#ah-a)" d="M390,320 C 700,320 750,236 1070,236"/>
+    <path class="arc arc-out" marker-end="url(#ah-a)" d="M390,320 C 700,320 750,396 1070,396"/>
+    <path class="arc arc-out" marker-end="url(#ah-a)" d="M390,320 C 700,320 750,556 1070,556"/>
+
+    <text class="t-a lab" id="lab-a1" x="700" y="146" text-anchor="middle">다시 작성</text>
+    <text class="t-a lab" id="lab-a2" x="700" y="506" text-anchor="middle">다시 작성</text>
+    <text class="t-m lab" id="lab-b1" x="700" y="146" text-anchor="middle" opacity="0">변환 결과</text>
+    <text class="t-m lab" id="lab-b2" x="700" y="506" text-anchor="middle" opacity="0">변환 결과</text>
+
+    <rect id="card" class="bx-k" x="60" y="250" width="320" height="140" rx="16"/>
+    <text class="t-k" x="220" y="312" text-anchor="middle">이슈 1건</text>
+    <text class="t-s lab" id="sub-a" x="220" y="352" text-anchor="middle">시운전 중 발생</text>
+    <text class="t-m lab" id="sub-b" x="220" y="352" text-anchor="middle" opacity="0">원본</text>
+
+    <rect class="bx" x="1080" y="20"  width="380" height="112" rx="12"/>
+    <text class="t" x="1270" y="90"  text-anchor="middle">주간보고</text>
+    <rect class="bx" x="1080" y="180" width="380" height="112" rx="12"/>
+    <text class="t" x="1270" y="250" text-anchor="middle">공유회 자료</text>
+    <rect class="bx" x="1080" y="340" width="380" height="112" rx="12"/>
+    <text class="t" x="1270" y="410" text-anchor="middle">팀장 보고</text>
+    <rect class="bx" x="1080" y="500" width="380" height="112" rx="12"/>
+    <text class="t" x="1270" y="570" text-anchor="middle">메일</text>
+  </svg></div>
+
+  <div class="state" id="state"><b>①</b> 분기 — 클릭하면 뒤집힙니다</div>
+  <span class="pg">시안 · 2장+5장 → 한 장</span>
+</section>
+
+</div></div>
+<div class="hint">클릭 · Space · → 로 반전 / ← 되돌림 / R 다시 보기</div>
+<script>
+(function(){
+  var deck  = document.getElementById('deck');
+  var outs  = Array.prototype.slice.call(document.querySelectorAll('.arc-out'));
+  var ins   = Array.prototype.slice.call(document.querySelectorAll('.arc-in'));
+  var card  = document.getElementById('card');
+  var state = document.getElementById('state');
+  var phase = 0;   // 0 = 분기 · 1 = 수렴
+
+  function fit(){
+    var s = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+    deck.style.transform = 'translate(-50%,-50%) scale(' + s + ')';
+  }
+
+  // 길이는 브라우저에서 재 둔다 — 좌표를 고치면 숫자도 따라와야 하므로 박아 넣지 않는다
+  function prep(p){
+    var L = p.getTotalLength();
+    p.dataset.len = L;
+    p.style.strokeDasharray = L + ' ' + L;
+    return L;
+  }
+  outs.forEach(prep);
+  ins.forEach(prep);
+
+  function draw(p, shown, delay, instant){
+    p.style.setProperty('--d', delay + 'ms');
+    // 켤 때는 그리기 시작과 동시에, 끌 때는 다 걷힌 뒤에 — 안 그러면 화살촉만 남는다
+    p.style.setProperty('--od', (shown || instant ? delay : delay + 750) + 'ms');
+    p.style.opacity = shown ? 1 : 0;
+    p.style.strokeDashoffset = shown ? 0 : p.dataset.len;
+  }
+  function fade(id, on, delay){
+    var e = document.getElementById(id);
+    e.style.transitionDelay = delay + 'ms';
+    e.style.opacity = on ? 1 : 0;
+  }
+
+  function render(instant){
+    var to = phase === 1;
+    if (instant) document.body.classList.add('no-anim');
+    // 나가는 벌이 먼저 이슈 쪽으로 걷히고(0ms~), 들어오는 벌이 뒤이어 자란다(+420ms)
+    var D = function(d){ return instant ? 0 : d; };
+    outs.forEach(function(p, i){ draw(p, !to, D(to ? i * 60 : 420 + i * 60), instant); });
+    ins.forEach(function(p, i){  draw(p,  to, D(to ? 420 + i * 60 : i * 60), instant); });
+
+    card.setAttribute('class', to ? 'bx-m' : 'bx-k');
+    fade('eb-a', !to, D(to ? 0 : 500));  fade('eb-b', to, D(to ? 500 : 0));
+    fade('st-a', !to, D(to ? 0 : 500));  fade('st-b', to, D(to ? 500 : 0));
+    fade('sub-a', !to, D(to ? 0 : 500)); fade('sub-b', to, D(to ? 500 : 0));
+    ['lab-a1','lab-a2'].forEach(function(id){ fade(id, !to, D(to ? 0 : 500)); });
+    ['lab-b1','lab-b2'].forEach(function(id){ fade(id, to, D(to ? 500 : 0)); });
+
+    state.innerHTML = to
+      ? '<b>②</b> 수렴 — 같은 자리, 반대 방향'
+      : '<b>①</b> 분기 — 클릭하면 뒤집힙니다';
+
+    if (instant){
+      void document.body.offsetWidth;                 // 전환 없이 값이 박히게 강제 리플로
+      document.body.classList.remove('no-anim');
+    }
+  }
+
+  function go(p){ if (p === phase) return; phase = p; render(false); }
+
+  window.addEventListener('resize', fit);
+  document.addEventListener('click', function(){ go(phase ? 0 : 1); });
+  document.addEventListener('keydown', function(e){
+    if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { go(1); e.preventDefault(); }
+    else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { go(0); e.preventDefault(); }
+    else if (e.key === 'r' || e.key === 'R') { phase = 0; render(true); setTimeout(function(){ go(1); }, 500); }
+  });
+
+  // 인쇄는 반전이 끝난 상태로
+  window.addEventListener('beforeprint', function(){ phase = 1; render(true); });
+
+  // #b 로 열면 반전이 끝난 상태로 뜬다 — 캡처·검토·인쇄용
+  if (location.hash === '#b') phase = 1;
+  render(true);
+  fit();
+})();
+</script>
+</body>
+</html>
