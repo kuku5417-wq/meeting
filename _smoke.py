@@ -62,7 +62,11 @@ def t_switch() -> None:
     from config import settings as cfg
 
     had = os.environ.pop("SHI_NET", None)
+    had_json = cfg.SHI_JSON
     try:
+        # 이 PC 의 .claude/shi.json 은 건드리지 않고 「파일 없음」만 재현한다.
+        # (/shi:init 을 돌린 PC 에는 그 파일이 있어서, 그냥 부르면 출처가 ".claude/shi.json" 이라 이 검사가 영구히 실패했다 — 2026-12-07)
+        cfg.SHI_JSON = Path(_TMP) / "no_such_dir" / "shi.json"
         paths.invalidate_cache()
         net, src = cfg.net_source()
         check("결정⑤ — shi.json 이 없으면 사외망(external)", net == "external" and "기본값" in src, f"{net} / {src}")
@@ -72,6 +76,7 @@ def t_switch() -> None:
         check("결정⑤ — SHI_NET 이 망을 덮는다 (corporate = 사내망)",
               cfg.net() == "internal" and cfg.env_label() == "사내망", cfg.net())
     finally:
+        cfg.SHI_JSON = had_json
         os.environ.pop("SHI_NET", None)
         if had is not None:
             os.environ["SHI_NET"] = had

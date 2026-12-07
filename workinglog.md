@@ -791,3 +791,15 @@
   `docs/v2_sample_2_light.html` 은 외부 벤치마킹 샘플이라 손대지 않았다
 - `CLAUDE.md` 2절 문서 지도에서 `docs/05` 행을 **`ROADMAP.md` 행(`requirements.md` 다음)**으로 옮겼다.
   `docs/` 번호는 다시 매기지 않았다 — 05 가 빈 것은 그대로 둔다(밀면 참조가 더 깨진다)
+
+**⑮ `t_switch` 검사 결함 수정 — 「shi.json 이 없으면 사외망」을 PC 상태와 무관하게** (이 줄과 같은 커밋, `_smoke.py` 1곳 — pytest **47 passed** · `_smoke` **818/818**)
+
+- ⑭ 에서 「사람 판단 대기」로 남긴 기존 실패를 고쳤다(2026-12-07 사용자 결정 「검사도 고칠 것」).
+- **무엇이 문제였나** — 검사가 `net == "external" and "기본값" in src` 를 봤다. `net_source()` 는 `.claude/shi.json`
+  이 **없을 때만** 출처를 「기본값」으로 돌려주는데, 그 파일은 PC 마다 `/shi:init` 으로 만드는 것이다(`.gitignore:28`).
+  **제대로 설치한 PC 에서는 영구히 실패**하는 검사였다 — 12-02 에 이 PC 에 `shi.json` 이 생기면서 드러났다.
+- **어떻게 고쳤나** — `cfg.SHI_JSON` 을 임시폴더 아래 없는 경로로 잠깐 바꿔(try/finally 로 되돌림)
+  **「파일 없음」 상황만 재현**한다. 이 PC 의 실제 `.claude/shi.json` 은 읽지도 쓰지도 않는다.
+  옆 검사 두 개(사외망 `proxies()` 는 None · `SHI_NET` 이 망을 덮는다)도 같은 블록에서 이제 제대로 돈다.
+- **검사 수는 818 그대로** — 새 검사를 더하지 않았다(`tests/test_99_count.py` 의 `EXPECTED_MIN_CHECKS` 불변).
+- 로드맵 단계에 해당하는 작업이 아니라 `ROADMAP.md` 는 고치지 않았다(검사 결함 수정, 단계·완료 기준 변화 없음).
