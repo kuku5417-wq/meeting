@@ -1,0 +1,13 @@
+id,hull_id,equipment_model_id,system_id,name,unit_no,position
+EQ-SN2508-ME-01,SN2508,EM-ME6S,SYS-ME,주기관,1,기관실 중앙
+EQ-SN2508-BW-01,SN2508,EM-BW200,SYS-BWTS,발라스트수처리장치,1,기관실 하부 선미측
+EQ-SN2509-BW-01,SN2509,EM-BW200,SYS-BWTS,발라스트수처리장치,1,기관실 하부 선미측
+EQ-SN2511-CC-01,SN2511,EM-CC2,SYS-CC,카고 컴프레서 No.1,1,화물기기실 좌현
+EQ-SN2511-CC-02,SN2511,EM-CC2,SYS-CC,카고 컴프레서 No.2,2,화물기기실 우현
+EQ-SN2512-CC-01,SN2512,EM-CC2,SYS-CC,카고 컴프레서 No.1,1,화물기기실 좌현
+EQ-SN2512-GE-02,SN2512,EM-GE6L,SYS-GE,발전기 No.2,2,기관실 하부 중앙
+EQ-SN2512-FI-01,SN2512,EM-CO2B,SYS-FIRE,CO2 소화설비,1,CO2 룸
+EQ-SN2514-SG-01,SN2514,EM-SG4,SYS-SG,조타기,1,조타기실
+EQ-SN2515-CP-01,SN2515,EM-CP3,SYS-CP,카고펌프 No.1,1,No.1 화물창
+EQ-SN2515-CP-03,SN2515,EM-CP3,SYS-CP,카고펌프 No.3,3,No.3 화물창
+EQ-SN2514-CP-01,SN2514,EM-CP3,SYS-CP,카고펌프 No.1,1,No.1 화물창

@@ -57,6 +57,7 @@
 | `design/tokens.css` · `docs/디자인_규칙.md` | **토큰 정본**(원시 → 의미 → 옛 이름 3층, 라이트/다크) · 색 쓰는 규칙·컴포넌트 방식 | 모든 CSS의 출발점, 화면 작업 전 |
 | `schema/extraction.schema.json` | AI 추출 결과 JSON 스키마 | LLM 출력 검증 |
 | `data/samples/` | 예시 메모, Mock AI 결과, 기준정보 CSV(`masters/`) | 개발용 시드 데이터 |
+| `data/samples/case30/` | **30일치 가상 샘플 한 벌** — 메모 25파일·사진 15장(생성)·기준정보 보강분 + **보고서 양식 3종과 채운 예시**. 재생성·검사는 `scripts/mksample.py`, 쓰는 법은 그 폴더 `README.md` | 흐름을 끝까지 돌려 볼 때, 보고서 출력 기능을 만들 때 |
 | `.claude/commands/` | `/next` 다음 작업 진행, `/check-mockup` 시안 비교 | 반복 작업 |
 
 ## 3. 기술 스택 (1단계)

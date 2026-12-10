@@ -1,0 +1,8 @@
+id,code,name,parent_id
+CA-DESIGN,DESIGN,설계 치수·도면 오기,
+CA-EXH,EXH,배기 계통,
+CA-EXV,EXV,배기밸브 간극 과대,CA-EXH
+CA-STRAINER,STRAINER,스트레이너 막힘,
+CA-LAMP,LAMP,램프 수명 종료,
+CA-TUNE,TUNE,조정·세팅 불량,
+CA-GASKET,GASKET,개스킷 체결 불량,

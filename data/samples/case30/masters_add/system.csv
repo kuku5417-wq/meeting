@@ -1,0 +1,7 @@
+id,code,name,parent_id
+SYS-ME,ME,주기관,SYS-ENG
+SYS-CC,CC,카고 컴프레서,SYS-CGO
+SYS-ENV,ENV,환경설비,
+SYS-BWTS,BWTS,발라스트수처리장치,SYS-ENV
+SYS-SAFE,SAFE,안전설비,
+SYS-FIRE,FIRE,고정식 소화설비,SYS-SAFE

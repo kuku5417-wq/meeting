@@ -1,0 +1,6 @@
+id,code,name,parent_id
+SY-SURGE,SURGE,서지,
+SY-DP,DP,차압 이상,
+SY-ALARM,ALARM,알람 반복,
+SY-INDIC,INDIC,지시값 오차,
+SY-LOADSHR,LOADSHR,부하분담 불균형,

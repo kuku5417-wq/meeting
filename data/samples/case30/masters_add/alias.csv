@@ -1,0 +1,61 @@
+text,target_kind,target_id,scope_hull_id,source
+C/C#1,installed_equipment,EQ-SN2511-CC-01,SN2511,seed
+C/C #1,installed_equipment,EQ-SN2511-CC-01,SN2511,seed
+카고컴프 1번,installed_equipment,EQ-SN2511-CC-01,SN2511,seed
+1번 카고 컴프레서,installed_equipment,EQ-SN2511-CC-01,SN2511,seed
+C/C#2,installed_equipment,EQ-SN2511-CC-02,SN2511,seed
+C/C#1,installed_equipment,EQ-SN2512-CC-01,SN2512,seed
+C/C #1,installed_equipment,EQ-SN2512-CC-01,SN2512,seed
+카고컴프 1번,installed_equipment,EQ-SN2512-CC-01,SN2512,seed
+DG2,installed_equipment,EQ-SN2512-GE-02,SN2512,seed
+D/G #2,installed_equipment,EQ-SN2512-GE-02,SN2512,seed
+DG1,installed_equipment,EQ-SN2512-GE-01,SN2512,seed
+M/E,installed_equipment,EQ-SN2508-ME-01,SN2508,seed
+주기관,installed_equipment,EQ-SN2508-ME-01,SN2508,seed
+메인엔진,installed_equipment,EQ-SN2508-ME-01,SN2508,seed
+BWTS,installed_equipment,EQ-SN2508-BW-01,SN2508,seed
+BWMS,installed_equipment,EQ-SN2508-BW-01,SN2508,seed
+발라스트수처리,installed_equipment,EQ-SN2508-BW-01,SN2508,seed
+BWTS,installed_equipment,EQ-SN2509-BW-01,SN2509,seed
+BWMS,installed_equipment,EQ-SN2509-BW-01,SN2509,seed
+조타기,installed_equipment,EQ-SN2514-SG-01,SN2514,seed
+S/G,installed_equipment,EQ-SN2514-SG-01,SN2514,seed
+카고펌프 No.3,installed_equipment,EQ-SN2515-CP-03,SN2515,seed
+C/P#3,installed_equipment,EQ-SN2515-CP-03,SN2515,seed
+C/P #3,installed_equipment,EQ-SN2515-CP-03,SN2515,seed
+카고펌프 No.1,installed_equipment,EQ-SN2515-CP-01,SN2515,seed
+CO2 소화설비,installed_equipment,EQ-SN2512-FI-01,SN2512,seed
+CO2 배관,installed_equipment,EQ-SN2512-FI-01,SN2512,seed
+오리피스,component,CP-CC-ORIF,,seed
+흡입 오리피스,component,CP-CC-ORIF,,seed
+스트레이너,component,CP-CC-STRN,,seed
+임펠러,component,CP-CC-IMP,,seed
+배기밸브,component,CP-ME-EXV,SN2508,seed
+분사밸브,component,CP-ME-INJ,SN2508,seed
+연료밸브,component,CP-ME-INJ,SN2508,seed
+열전대,component,CP-ME-TC,SN2508,seed
+UV램프,component,CP-BW-UVL,,seed
+UV 램프,component,CP-BW-UVL,,seed
+램프 모듈,component,CP-BW-UVL,,seed
+역세척 필터,component,CP-BW-FLT,,seed
+메카씰,component,CP-CP-MSEAL,,seed
+개스킷,component,CP-CO2-FLG,,seed
+플랜지,component,CP-CO2-FLG,,seed
+서지,symptom,SY-SURGE,,seed
+서징,symptom,SY-SURGE,,seed
+차압 상승,symptom,SY-DP,,seed
+DP 상승,symptom,SY-DP,,seed
+알람 반복,symptom,SY-ALARM,,seed
+지시 오차,symptom,SY-INDIC,,seed
+타각 오차,symptom,SY-INDIC,,seed
+부하분담 불균형,symptom,SY-LOADSHR,,seed
+로드 쉐어링,symptom,SY-LOADSHR,,seed
+누설,symptom,SY-LEAK,,seed
+도면 오기,cause,CA-DESIGN,,seed
+설계 오기,cause,CA-DESIGN,,seed
+밸브 간극,cause,CA-EXV,,seed
+스트레이너 막힘,cause,CA-STRAINER,,seed
+램프 수명,cause,CA-LAMP,,seed
+세팅 불량,cause,CA-TUNE,,seed
+카고펌프 No.1,installed_equipment,EQ-SN2514-CP-01,SN2514,seed
+C/P#1,installed_equipment,EQ-SN2514-CP-01,SN2514,seed

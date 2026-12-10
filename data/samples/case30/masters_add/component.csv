@@ -1,0 +1,10 @@
+id,equipment_model_id,name
+CP-CC-ORIF,EM-CC2,흡입 오리피스
+CP-CC-STRN,EM-CC2,흡입 스트레이너
+CP-CC-IMP,EM-CC2,임펠러
+CP-ME-INJ,EM-ME6S,연료분사밸브
+CP-ME-EXV,EM-ME6S,배기밸브
+CP-ME-TC,EM-ME6S,배기 열전대
+CP-BW-UVL,EM-BW200,UV 램프 모듈
+CP-BW-FLT,EM-BW200,역세척 필터
+CP-CO2-FLG,EM-CO2B,배관 플랜지

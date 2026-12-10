@@ -1,0 +1,7 @@
+id,code,name,system_id
+TI-CC-CAPA,CC-01,카고 컴프레서 용량시험,SYS-CC
+TI-ME-LOAD,ME-01,주기관 부하시험,SYS-ME
+TI-ME-SEA,ME-02,주기관 해상 운전시험,SYS-ME
+TI-BW-FUNC,BW-01,발라스트수처리장치 작동시험,SYS-BWTS
+TI-FI-PRES,FI-01,소화배관 압력시험,SYS-FIRE
+TI-CP-PERF,CP-01,카고펌프 성능시험,SYS-CP
